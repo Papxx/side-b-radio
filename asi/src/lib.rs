@@ -31,6 +31,7 @@ pub mod artists;
 pub mod dance;
 pub mod beat;
 pub mod inject;
+pub mod eq;
 pub mod loud;
 pub mod diag;
 pub mod files;
