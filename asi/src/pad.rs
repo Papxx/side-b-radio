@@ -68,8 +68,11 @@ pub fn start() {
 
 /// Stop the thread and wait for it (up to 5 s). true = gone.
 pub fn stop() -> bool {
+    let t = THREAD.lock();
+    // under the lock: a start() at work on the link thread (it saw no QUIT yet) would clear a STOP set meanwhile, and
+    // leave a thread nobody has told to stop
     STOP.store(true, Ordering::SeqCst);
-    let h = match THREAD.lock() { Ok(mut t) => t.take(), Err(_) => return false };
+    let h = match t { Ok(mut t) => t.take(), Err(_) => return false };
     let Some(h) = h else { return true };
     use std::os::windows::io::AsRawHandle;
     if unsafe { WaitForSingleObject(h.as_raw_handle() as _, 5000) } != WAIT_OBJECT_0 {
@@ -201,5 +204,19 @@ mod tests {
         assert_eq!(v(DPAD_LEFT | X, DPAD_LEFT | X), vec![]);           // held: once, not every poll
         assert_eq!(v(X, DPAD_LEFT | X), vec![]);                       // X first, then the wheel: not a new press
         assert_eq!(v(DPAD_LEFT, DPAD_LEFT | X | B), vec![Skip::Next, Skip::Previous]);
+    }
+
+    /// STOP changes only under THREAD's lock: a start() at work must not clear the STOP of a stop() that comes then.
+    #[test]
+    fn stop_waits_for_a_start_under_way() {
+        STOP.store(false, Ordering::SeqCst);
+        let starting = THREAD.lock().unwrap();
+        let s = std::thread::spawn(stop);
+        std::thread::sleep(Duration::from_millis(100));
+        let early = STOP.load(Ordering::SeqCst);
+        drop(starting);
+        assert!(s.join().unwrap());
+        assert!(!early);
+        assert!(STOP.load(Ordering::SeqCst));
     }
 }
