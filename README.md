@@ -1,14 +1,17 @@
 <h1 align="center">
   <br>
-  <a href="https://github.com/c4k3ss/GTA-VI-Spotify-Radio"><img src="https://raw.githubusercontent.com/c4k3ss/GTA-VI-Spotify-Radio/main/logo.png" alt="GTA VI Spotify Radio" width="200"></a>
+  <img src="logo.png" alt="Side B Radio" width="200">
   <br>
-  GTA VI Spotify Radio
+  Side B Radio
   <br>
 </h1>
 
 <h4 align="center">Your Spotify as a real station on GTA VI's radio wheel, played through the game's own audio</h4>
 
+<p align="center">A fork of <a href="https://github.com/c4k3ss/GTA-VI-Spotify-Radio">GTA VI Spotify Radio</a> by <a href="https://github.com/c4k3ss">c4k3ss</a></p>
+
 <p align="center">
+  <a href="#about-this-fork">About This Fork</a> •
   <a href="#features">Features</a> •
   <a href="#screenshots">Screenshots</a> •
   <a href="#requirements">Requirements</a> •
@@ -19,6 +22,23 @@
   <a href="#building-from-source">Building From Source</a> •
   <a href="#license">License</a>
 </p>
+
+## About This Fork
+
+Side B Radio is an unofficial fork of [GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio), based on
+its v0.3.4. The station, the audio, the song text, the dance and everything else described below is the work of
+[c4k3ss](https://github.com/c4k3ss) and the original's contributors. If you just want a Spotify station in the game, take
+the original.
+
+What is different here so far:
+
+* **Updates are off by default**, and only ever come from this repository, never from the original's.
+* **The log names the fork**: the first line of `vi_radio.log` says Side B Radio, its version, and what it is based on.
+
+The files keep their names (`vi_radio.asi`, `vi_radio.toml`, `vi_radio.log`), so existing settings keep working. That also
+means it **replaces** the original: never put both into folders your game loads .asi files from.
+
+Please report problems with this fork [here](../../issues), not to the original.
 
 ## Features
 
@@ -35,7 +55,8 @@
 * **Album cover (optional)** - the station's icon on the wheel can show the cover of the song that's playing
 * **Dances to the beat** - your character's in-car dance follows the real tempo of the song
 * **One file** - `vi_radio.asi`, loaded from your runtime's `mods` folder or through an .asi loader
-* **Updates itself** - new releases download in the background and load at the next game start (from v0.2.0 on)
+* **Can update itself (optional)** - with `auto_update = on`, new releases of this fork download in the background and load
+  at the next game start
 
 ## Screenshots
 
@@ -73,7 +94,8 @@ And with `album_art = true`, showing the cover of the song:
      `%LOCALAPPDATA%\larp\mods` (its **System > Logs** shows the folder in the "mod loaded" lines).
    * **Other runtimes** (see [Tested Layers](#tested-layers)): an .asi loader such as [VISE](https://github.com/letilav0/VISE) (its `plugins\`
      folder) or [ViceASI](https://github.com/PEVsufferer/ViceASI) (its own folder, `plugins\` or `scripts\`).
-   An older install as `vi_radio.dll` keeps working and updating; delete it if you switch to the .asi.
+   Coming from the original: move its `vi_radio.asi` (or `vi_radio.dll`) out of that folder first, and keep it somewhere
+   else if you may want to go back.
 4. Start the game, get in a car, open the radio wheel and pick **Spotify**. Spotify can be opened before or after.
 
 Close the game window (its X or Alt+F4): Spotify then gets its volume back at once. After a crash, a forced end of the
@@ -132,17 +154,17 @@ Spotify then plays only through the station.
 with Python and Pillow, run `python tools/make_icon.py picture.png icon_rgba.bin`, then put the file next to
 `vi_radio.asi`. A missing, unreadable or incorrectly sized override falls back to the built-in icon.
 
-**Updates:** when the game starts, it checks this repository's latest release. A newer `vi_radio.asi` (or
-`vi_radio.dll`, for a copy installed under that name) is downloaded, checked against the size and SHA-256 GitHub
-reports for it, and put in place for the next game start; the previous one stays as `vi_radio.asi.old` until the new
-one has run a minute. If a new version doesn't get going (it rejects your game build, or a few starts go by without it
-running a minute), the previous one comes back by itself and that version is skipped. Your own `icon_rgba.bin` is
-never replaced. Two settings in `vi_radio.toml` choose what happens:
+**Updates:** off by default. With `auto_update = on` in `vi_radio.toml`, it checks this repository's latest release when the
+game starts. A newer `vi_radio.asi` (or `vi_radio.dll`, for a copy installed under that name) is downloaded, checked
+against the size and SHA-256 GitHub reports for it, and put in place for the next game start; the previous one stays as
+`vi_radio.asi.old` until the new one has run a minute. If a new version doesn't get going (it rejects your game build, or
+a few starts go by without it running a minute), the previous one comes back by itself and that version is skipped. Your
+own `icon_rgba.bin` is never replaced. Two settings in `vi_radio.toml` choose what happens:
 
-* `auto_update = on` (the default) updates by itself, `ask` asks you first in a Yes / No box when the game starts,
-  and `off` never checks (`true` / `false` work too).
+* `auto_update = off` (the default) never checks, `on` updates by itself, and `ask` asks you first in a Yes / No box when
+  the game starts (`true` / `false` work too).
 * `auto_update_rc = off` (the default) leaves release candidates (test versions before a release) alone; `on` or
-  `ask` takes them as well. It is never freer than `auto_update`: with `auto_update = off` nothing updates.
+  `ask` takes them as well. It is never freer than `auto_update`: with `auto_update` off nothing updates.
 
 A version that was only just installed checks for updates once it has run a minute instead; then `ask` waits for the
 next game start, so no box comes up while you play.
@@ -155,33 +177,17 @@ next game start, so no box comes up while you play.
 ## Tested Layers
 
 The runtimes (the compatibility layers that run the Xbox game on PC) all run the same game build, and the mod finds the
-game by its code, so it should work on any of them. Only a real run shows it does, and so far only Darner, larp,
-Larp-More-Better, VODKA and YOTIKZ have been tried.
+game by its code, so it should work on any of them. Only a real run shows it does.
 
-| Runtime | Runtime version | Mod version | Result | Report |
-| --- | --- | --- | --- | --- |
-| Darner | 2026.12.24.02 Native | v0.3.4 | Works; controller skips tested with a DualShock 4 over Bluetooth | [A6uh](../../issues/46) |
-| larp | 1.3.0 | v0.3.2 | Works (short session) | c4k3ss (maintainer) |
-| larp | 1.3.0 | v0.3.1 | Works; can crash the game after a long session (fixed in v0.3.2-rc.1) | c4k3ss (maintainer) |
-| Larp-More-Better | 0.8.1 | v0.3.3 | Works | [hoeangg](../../issues/41) |
-| Larp-More-Better | 0.6.2 | v0.3.3-rc.2 | Works; boomboxes and portable radios showed the wrong song name (should be fixed in v0.3.3-rc.3) | [A6uh](../../issues/26) |
-| VODKA | 0.9.1 | v0.3.4-rc.2 | Works | c4k3ss (maintainer) |
-| VODKA | 0.9.0 | v0.3.4-rc.2 | Works | c4k3ss (maintainer) |
-| VODKA | 0.8.1 | v0.3.4-rc.1 | Works | c4k3ss (maintainer) |
-| VODKA | 0.8.1 | v0.3.3-rc.3 | Works; Windows Defender flagged the exit guard on Windows 10 (#30, fixed in v0.3.4-rc.1) | [Robberyguy2000](../../issues/30) |
-| VODKA | 0.7.6 | v0.3.3-rc.3 | Works | c4k3ss (maintainer) |
-| VODKA | 0.7.0 | v0.3.2 | Works; no song names and a slow first start (fixed in v0.3.3-rc.1), the apartment radio silent (fixed in v0.3.3-rc.3) | [killimren](../../issues/18) |
-| VODKA + VISE | 0.7.0 + VISE 0.5.0 | v0.3.2-rc.4 | Works | c4k3ss (maintainer) |
-| VODKA | 0.6.3 | v0.3.2-rc.2 | Works | c4k3ss (maintainer) |
-| YOTIKZ | 3.1 | v0.3.3 | Works | [yp6brb42vn-web](../../issues/35) |
+**No version of this fork has been reported as tested on any runtime yet.** For the original there are reports for Darner,
+larp, Larp-More-Better, VODKA and YOTIKZ: see [its table](https://github.com/c4k3ss/GTA-VI-Spotify-Radio#tested-layers).
 
-**Tried it on another runtime, or a newer version of one?** [Send a test report](../../issues/new?template=layer_report.yml)
-with your `vi_radio.log`. A working run helps as much as a broken one. The first report for each runtime or runtime
-version gets a row here, with your GitHub name and a link to your report.
+**Tried this fork?** [Send a test report](../../issues/new?template=layer_report.yml) with your `vi_radio.log`. A working
+run helps as much as a broken one.
 
 **Linux** (through Proton): this build doesn't work there, since it finds Spotify through Windows' own media controls
-and the Windows Spotify app. A Linux/Proton version lives on the [`linux`](../../tree/linux) branch, made, maintained
-and tested by [vantajem](../../issues/21). We can't test it ourselves.
+and the Windows Spotify app. The original has a Linux/Proton version on its [`linux`](https://github.com/c4k3ss/GTA-VI-Spotify-Radio/tree/linux) branch, made,
+maintained and tested by [vantajem](https://github.com/c4k3ss/GTA-VI-Spotify-Radio/issues/21).
 
 ## What It Touches
 
@@ -218,10 +224,11 @@ and tested by [vantajem](../../issues/21). We can't test it ourselves.
   its input reports for d-pad left + Circle / Square. Nothing is sent to the controller.
 * **Spotify's mute**: muting Spotify in the volume mixer would silence it in the game too, so it is unmuted while the
   station plays and muted again afterwards.
-* **The internet, for updates only**: once per game start it asks GitHub's API for this repository's latest release
-  (and, with `auto_update_rc` on, its list of recent releases) and, if there is a newer one, downloads its
-  `vi_radio.asi` (or `vi_radio.dll`) from GitHub. Nothing else is fetched, and nothing is sent but a plain HTTPS
-  request (user agent `vi_radio/<version>`). Turned off with `auto_update = off` in `vi_radio.toml`.
+* **The internet, for updates only, and only if you turn them on**: with `auto_update = on` or `ask` in `vi_radio.toml`, it
+  asks GitHub's API once per game start for this repository's latest release (and, with `auto_update_rc` on, its list of
+  recent releases) and, if there is a newer one, downloads its `vi_radio.asi` (or `vi_radio.dll`) from GitHub. Nothing else
+  is fetched, and nothing is sent but a plain HTTPS request (user agent `vi_radio/<version>`). By default there is no
+  network access at all.
 * **A message box**, only with `auto_update = ask` (or `auto_update_rc = ask`) and only when an update is out: it
   asks at game start whether to update, and says when the update is in place.
 * **Files next to the DLL**: `vi_radio.log` (what it did; look here if something is off), `vi_radio_state.json`,
@@ -249,9 +256,6 @@ and tested by [vantajem](../../issues/21). We can't test it ourselves.
 Code comments mention research scripts (`tools/*.py` other than `make_icon.py`) and dev notes that are not part of
 this repository; every address they refer to is in the source.
 
-Also by me: [GTA VI RPC](https://github.com/c4k3ss/GTA-VI-RPC), a Discord presence that shows where you are in the
-game.
-
 ## Building From Source
 
 Needs Rust (MSVC toolchain) installed through rustup. `asi/rust-toolchain.toml` pins the compiler the releases are
@@ -269,10 +273,12 @@ them out.
 
 ## Credits
 
+* **[GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio)** by [c4k3ss](https://github.com/c4k3ss) and its contributors: the mod this fork is built
+  on
 * **[VI-Patch](https://github.com/ZiZc3/VI-Patch)** (PS5): the custom radio's wave player method, found again on the
   Xbox build
 
 ## License
 
-[MIT](LICENSE). Not affiliated with Rockstar Games, Take-Two Interactive or Spotify. Contains no game files or game
+[MIT](LICENSE), copyright (c) 2026 c4k3ss. Not affiliated with Rockstar Games, Take-Two Interactive or Spotify. Contains no game files or game
 code.
