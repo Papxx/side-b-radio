@@ -201,6 +201,7 @@ fn run() {
     if l.continuous { log("link: continuous_playback = true: once the station has played, Spotify plays on (unheard) while you are away from it"); }
     if !l.set.controller_skip { log("link: controller_skip = false: no skipping from the controller"); }
     crate::pad::configure(l.set.controller_skip, l.set.volume_buttons());
+    crate::vicehook::configure(l.set.phone_app);
     let world = l.set.world_radios;
     WORLD_RADIOS.store(world, Ordering::Relaxed);
     log(if world { "link: world_radios = true: radios in the world tuned to the station play Spotify too" }
@@ -380,6 +381,7 @@ impl Link {
         if sound(&new) != sound(&self.set) { set_sound(&new, self.pad_volume.unwrap_or(new.volume_db)); }
         if (new.album_art, new.phone_app) != (self.set.album_art, self.set.phone_app) { self.art.set(new.album_art, new.phone_app); }
         crate::pad::configure(new.controller_skip, new.volume_buttons());
+        crate::vicehook::configure(new.phone_app);
         // what it does at the game's start is over: this is only whether Spotify is handed back playing
         self.pause_on_start = new.pause_on_start;
         self.continuous = new.continuous_playback;

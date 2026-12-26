@@ -32,6 +32,7 @@ mod hints;
 mod foot;
 mod phone;
 mod phone_screen;
+mod vicehook;
 pub mod artists;
 pub mod dance;
 pub mod beat;
@@ -308,7 +309,8 @@ unsafe extern "system" fn main_thread(_: *mut core::ffi::c_void) -> u32 {
     log_panics();
     match std::panic::catch_unwind(|| start_up()) {
         Ok(rc) => rc,
-        Err(_) => { RUNNING.store(false, Ordering::SeqCst); 1 } // logged by the hook; what is in stays in
+        // logged by the hook; what is in stays in, but for the phone app: its script would run on through an unload
+        Err(_) => { vicehook::stop(); RUNNING.store(false, Ordering::SeqCst); 1 }
     }
 }
 
@@ -426,9 +428,11 @@ fn start_up() -> u32 { unsafe {
         icon::keep(base); // 10 times a second: a new cover goes up within 0.1 s of being read
         #[cfg(feature = "dev")] textlog::drain(false);
         #[cfg(feature = "dev")] setup::dev_tick();
+        vicehook::poll();
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     #[cfg(feature = "dev")] textlog::drain(true);
+    vicehook::stop(); // while RUNNING is true vi_link_stop does not let the DLL go
     RUNNING.store(false, Ordering::SeqCst);
     0
 } }

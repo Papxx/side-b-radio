@@ -1,5 +1,6 @@
 //! `phone_app = true` (off by default): a Spotify app on the in-game phone, with the song, its cover, play / pause and
 //! skipping, and music on foot (foot.rs).
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -17,13 +18,17 @@ pub struct Now {
     pub volume: Option<String>, // the station's, while it is on
 }
 
+/// The app has the controller: it is open, or the B that closed it is not let go yet (vicehook.rs sets it).
+pub static OPEN: AtomicBool = AtomicBool::new(false);
+
 static PRESSES: Mutex<Vec<(Instant, Press)>> = Mutex::new(Vec::new());
 static NOW: Mutex<Option<Now>> = Mutex::new(None);
 
 fn presses() -> std::sync::MutexGuard<'static, Vec<(Instant, Press)>> { PRESSES.lock().unwrap_or_else(|p| p.into_inner()) }
 fn is_step(p: Press) -> bool { matches!(p, Press::Louder | Press::Quieter) }
 
-fn press(p: Press) {
+/// vicehook.rs: pressed in the app.
+pub fn press(p: Press) {
     let mut all = presses();
     all.retain(|(t, _)| crate::pad::fresh(*t)); // none taken (the link thread gone): no pile-up
     all.push((Instant::now(), p));
@@ -58,6 +63,8 @@ pub fn show(now: Now) {
     let mut n = NOW.lock().unwrap_or_else(|p| p.into_inner());
     if n.as_ref() != Some(&now) { *n = Some(now); }
 }
+/// vicehook.rs: what the app shows (nothing told yet: as without Spotify).
+pub fn now() -> Now { NOW.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_default() }
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,1399 @@
+//! The phone app's (`phone_app`, phone.rs) way onto the in-game phone: a tile on its home screen, the name under it, and
+//! the app's screen (phone_screen.rs) with its buttons. All of it through ViceHook (https://github.com/0x000NULL/vicehook,
+//! MIT), a plugin DLL that is in the game or not: it is never loaded or linked, only asked for its functions, and every
+//! function, number and rule here is from its header (sdk/inc/main.h), its phone app example (src/plugin.cpp) or its
+//! source. No address of the game is used.
+//!
+//! There are two of them, and this works with both: the original, and the one VISE brings (src/compat/vicehook there).
+//! VISE's never sends the event `phone_select`, has no `phoneCall`, takes ViceHook's drawing off for whoever asks, and
+//! draws ours over a fixed part of the window instead of on the phone's glass.
+//!
+//! ViceHook runs our script() between two frames on the game's own script thread, and the game stands still meanwhile:
+//! nothing in here waits, reads a file or writes the log there (say() leaves the lines for poll()). lib.rs's start-up
+//! thread looks for ViceHook (poll) and ends the script before an unload (stop).
+use crate::phone::{Now, Press};
+use crate::phone_screen::Draw;
+use std::collections::HashMap;
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{HMODULE, RECT};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowThreadProcessId};
+
+/// The game's hash of a name in lower case (joaat, as in ViceHook's example).
+const fn joaat(name: &str) -> u32 {
+    let (b, mut h, mut i) = (name.as_bytes(), 0u32, 0);
+    while i < b.len() {
+        h = h.wrapping_add(b[i] as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+/// Our app's number on the phone (main.h phoneAppAdd: the joaat of the mod's name).
+const APP: u32 = joaat("sidebradio");
+/// The game's grey placeholder, APP_ICON_DEFAULT (src/plugin.cpp kIcon).
+const ICON: u64 = 0x7F76_BAFA_77B6_7264;
+/// The item the phone names when the home screen's focused tile is chosen (src/plugin.cpp kLaunchFocusedApp).
+const LAUNCH: u32 = 0xE15D_E0A1;
+
+// VhPad.buttons, which are XINPUT_GAMEPAD's (main.h)
+const DPAD_UP: u16 = crate::pad::DPAD_UP;
+const DPAD_DOWN: u16 = crate::pad::DPAD_DOWN;
+const DPAD_LEFT: u16 = crate::pad::DPAD_LEFT;
+const DPAD_RIGHT: u16 = 0x0008;
+const A: u16 = 0x1000;
+const B: u16 = crate::pad::B;
+/// What the open app keeps from the game. The rest stays the game's: the player may be walking or driving.
+const HELD: u16 = DPAD_UP | DPAD_DOWN | DPAD_LEFT | DPAD_RIGHT | A | B;
+
+// ---- ViceHook's functions
+
+type Bool = i32;
+type Handler = extern "C" fn(*const c_char, *const c_char, *mut c_void);
+
+/// main.h VhPad
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct VhPad { buttons: u16, triggers: [u8; 2], sticks: [i16; 4] }
+/// main.h VhPhoneCall
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct VhPhoneCall { state: i32, contact: u32, direction: i32, end: i32, set: u32, conversation: u32, handle: i32, phase: i32, flags: u32, reserved: [i32; 4] }
+
+macro_rules! exports {
+    (needed { $($f:ident = $name:literal: fn($($a:ty),*) $(-> $r:ty)?;)* } optional { $($of:ident = $oname:literal: fn($($oa:ty),*) $(-> $or:ty)?;)* }) => {
+        /// ViceHook's functions, by their names in main.h; the optional ones are missing in some.
+        #[derive(Clone, Copy)]
+        struct Api { $($f: unsafe extern "C" fn($($a),*) $(-> $r)?,)* $($of: Option<unsafe extern "C" fn($($oa),*) $(-> $or)?>,)* vise: bool }
+        impl Api {
+            /// `find` gives an export's address. Err: the needed ones that are not there.
+            /// Safety: they are what main.h declares under these names.
+            unsafe fn load(find: &dyn Fn(&str) -> Option<usize>) -> Result<Api, Vec<&'static str>> {
+                let missing: Vec<&'static str> = [$($name),*].into_iter().filter(|n| find(n).is_none()).collect();
+                if !missing.is_empty() { return Err(missing); }
+                Ok(Api {
+                    $($f: std::mem::transmute::<usize, unsafe extern "C" fn($($a),*) $(-> $r)?>(find($name).ok_or_else(|| vec![$name])?),)*
+                    $($of: find($oname).map(|p| std::mem::transmute::<usize, unsafe extern "C" fn($($oa),*) $(-> $or)?>(p)),)*
+                    vise: find(IS_VISE).is_some(),
+                })
+            }
+        }
+    };
+}
+exports! {
+    needed {
+        script_register = "scriptRegister": fn(HMODULE, extern "C" fn());
+        script_unregister = "scriptUnregister": fn(HMODULE);
+        script_wait = "scriptWait": fn(u32);
+        phone_app_add = "phoneAppAdd": fn(u32, u64) -> Bool;
+        phone_app_remove = "phoneAppRemove": fn(u32) -> Bool;
+        phone_app_shown = "phoneAppShown": fn(u32) -> i32;
+        phone_focused_app = "phoneFocusedApp": fn() -> u32;
+        phone_screen_show = "phoneScreenShow": fn(i32) -> Bool;
+        phone_screen_open = "phoneScreenOpen": fn() -> Bool;
+        event_subscribe = "eventSubscribe": fn(HMODULE, *const c_char, Handler, *mut c_void) -> i32;
+        event_unsubscribe = "eventUnsubscribe": fn(i32) -> Bool;
+        layer_begin = "layerBegin": fn(i32) -> i32;
+        layer_end = "layerEnd": fn();
+        draw_rect = "drawRect": fn(f32, f32, f32, f32, u32);
+        draw_text_font = "drawTextFont": fn(*const c_char, f32, f32, f32, u32, i32, i32);
+        draw_poly = "drawPoly": fn(*const f32, i32, u32);
+        draw_image = "drawImage": fn(i32, f32, f32, f32, f32, f32);
+        create_texture_from_pixels = "createTextureFromPixels": fn(*const u32, i32, i32) -> i32;
+        set_texture_pixels = "setTexturePixels": fn(i32, *const u32, i32, i32) -> Bool;
+        get_pad_state = "getPadState": fn(*mut VhPad) -> Bool;
+        get_pad_kind = "getPadKind": fn() -> i32;
+        hold_game_pad = "holdGamePad": fn(HMODULE, *const c_char, u32) -> Bool;
+    }
+    optional {
+        phone_call = "phoneCall": fn(*mut VhPhoneCall) -> i32;
+        get_text_width = "getTextWidth": fn(*const c_char, f32) -> f32;
+        get_text_width_font = "getTextWidthFont": fn(*const c_char, f32, i32) -> f32;
+        get_hook_version = "getHookVersion": fn() -> u32;
+    }
+}
+/// Only VISE's ViceHook.dll exports this (src/compat/vicehook/vicehook.def there).
+const IS_VISE: &str = "vise_compat_vicehook_init";
+
+// ---- the tile
+
+/// What was chosen on the phone since the last look.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+enum Chosen { #[default] Nothing, Ours, Other }
+
+/// The app's tile on the home screen. This is the one place for another way to have one (VISE's own table, with a real
+/// name and icon): Shell::new picks it. Only the script calls these.
+trait Tile {
+    /// Puts it there, from the phone's next opening on. false: not possible yet, asked again.
+    fn add(&mut self) -> bool;
+    fn there(&mut self) -> bool;
+    fn remove(&mut self);
+    fn chosen(&mut self) -> Chosen;
+    /// It has the focus, or had it last: also true while the phone is closed.
+    fn focused(&mut self) -> bool;
+    /// The phone shows the app's name under it by itself.
+    fn named(&self) -> bool;
+}
+
+/// The tile of ViceHook's own calls: a grey one without a name.
+struct HookTile {
+    api: Api,
+    event: i32,              // the subscription, 0: none
+    chosen: &'static AtomicU8, // on_select() to chosen(): both on the script thread, one after the other
+}
+impl HookTile {
+    /// Once for a script. The byte the event writes to is never freed: whatever becomes of the script, it can be called.
+    fn new(api: Api) -> HookTile { HookTile { api, event: 0, chosen: Box::leak(Box::new(AtomicU8::new(0))) } }
+    fn unsubscribe(&mut self) {
+        if self.event > 0 { unsafe { (self.api.event_unsubscribe)(self.event); } }
+        self.event = 0;
+    }
+}
+impl Tile for HookTile {
+    fn add(&mut self) -> bool {
+        if unsafe { (self.api.phone_app_add)(APP, ICON) } == 0 { return false; }
+        // a reload of ViceHook's plugins, which took the tile, may have taken the subscription too, or not: a new one.
+        // None (0) is no harm, and VISE's never calls it: the A press opens the app as well
+        self.unsubscribe();
+        self.chosen.store(0, Ordering::SeqCst);
+        let to = std::ptr::from_ref(self.chosen).cast_mut().cast();
+        self.event = unsafe { (self.api.event_subscribe)(crate::OUR_MODULE, c"phone_select".as_ptr(), on_select, to) };
+        self.focused(); // the first call makes ViceHook watch the phone; the event comes only from then on
+        true
+    }
+    fn there(&mut self) -> bool { unsafe { (self.api.phone_app_shown)(APP) != -1 } }
+    fn remove(&mut self) {
+        self.unsubscribe();
+        unsafe { (self.api.phone_app_remove)(APP); }
+    }
+    fn chosen(&mut self) -> Chosen {
+        match self.chosen.swap(0, Ordering::SeqCst) { 1 => Chosen::Ours, 2 => Chosen::Other, _ => Chosen::Nothing }
+    }
+    fn focused(&mut self) -> bool { unsafe { (self.api.phone_focused_app)() == APP } }
+    fn named(&self) -> bool { false }
+}
+
+/// The event phone_select, on the script thread. Its texts are gone after the call, and no panic may leave it.
+/// `to` is add()'s.
+extern "C" fn on_select(_: *const c_char, json: *const c_char, to: *mut c_void) {
+    if json.is_null() || to.is_null() { return; }
+    let what = match catch_unwind(|| chosen(unsafe { CStr::from_ptr(json) }.to_bytes())) { Ok(Chosen::Ours) => 1, Ok(Chosen::Other) => 2, _ => return };
+    unsafe { &*to.cast::<AtomicU8>() }.store(what, Ordering::SeqCst);
+}
+/// `{"focused":ID,"item":N,"home":BOOL}` (main.h phoneFocusedApp): the player chose an item of the phone.
+fn chosen(json: &[u8]) -> Chosen {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(json) else { return Chosen::Nothing };
+    let (Some(focused), Some(item), Some(home)) = (v["focused"].as_u64(), v["item"].as_u64(), v["home"].as_bool()) else { return Chosen::Nothing };
+    if focused == APP as u64 && item == LAUNCH as u64 && home { Chosen::Ours } else { Chosen::Other }
+}
+
+// ---- the app: what is seen in one frame, and what is to be done then
+
+#[derive(Clone, Copy, Default, Debug)]
+struct Seen {
+    phone: bool,      // it is open
+    focused: bool,    // our tile
+    chosen: Chosen,
+    pad: Option<u16>, // the buttons down; None: nothing is known of them
+    call: bool,       // somebody calls, or is called
+}
+/// What of ours is on the phone.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+enum View { #[default] Nothing, Name, App }
+#[derive(Default, Debug)]
+struct Todo {
+    view: View,
+    hold: bool, // keep HELD from the game in this frame
+    presses: Vec<Press>,
+    say: Option<String>,
+}
+
+/// Just after it opened no button counts: the event can be here before the pad is seen with its A down (VISE reads the
+/// pad on a thread of its own).
+const SETTLE: Duration = Duration::from_millis(150);
+/// The volume while its button is held, as in pad.rs.
+const HOLD: Duration = Duration::from_millis(400);
+const REPEAT: Duration = Duration::from_millis(300);
+/// After B the buttons are kept from the game until they are let go, or this long: VISE's gives a button that is still
+/// down to the game at once, and the same B would close the phone too.
+const LET_GO: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct State {
+    open: Option<Open>,
+    pad: Option<u16>,        // the last frame's
+    let_go: Option<Instant>, // closed with B: the buttons are kept until then at the longest
+}
+struct Open {
+    since: Instant,
+    up: u16,                        // the buttons seen up since it opened: only those count
+    repeat: Option<(u16, Instant)>, // the volume's button that is held, and when it counts again
+    event: bool,                    // for the log: the event for it came,
+    moved: bool,                    // and the focus went away under it (so the game still gets the d-pad)
+}
+
+impl State {
+    fn step(&mut self, s: &Seen, now: Instant) -> Todo {
+        // down now and up in the frame before: a pad of which nothing was known starts anew
+        let fresh = match (self.pad, s.pad) { (Some(was), Some(is)) => is & !was, _ => 0 };
+        self.pad = s.pad;
+        let mut todo = Todo::default();
+        if self.let_go.is_some_and(|until| now >= until || s.pad.is_some_and(|p| p & HELD == 0)) { self.let_go = None; }
+
+        if self.open.is_some() {
+            let why = if !s.phone { Some("the phone was closed") }
+                else if s.call { Some("a call") }
+                else if s.chosen == Chosen::Other { Some("something else was chosen on the phone") }
+                else if self.buttons(s, fresh, now, &mut todo) { self.let_go = Some(now + LET_GO); Some("B") }
+                else { None };
+            if let Some(why) = why { todo.say = self.close(why); }
+        } else if s.phone && !s.call {
+            // either tells of the same press; the other one then finds the app open
+            let press = s.focused && fresh & A != 0 && self.let_go.is_none();
+            let event = s.chosen == Chosen::Ours;
+            if event || press {
+                self.let_go = None;
+                self.open = Some(Open { since: now, up: 0, repeat: None, event, moved: false });
+                todo.say = Some(format!("phone: the app was opened by {}", if event { "the phone's event" } else { "the A press" }));
+            }
+        }
+        todo.hold = self.open.is_some() || self.let_go.is_some();
+        // the focus stays known while the phone is closed or shows a call
+        todo.view = if self.open.is_some() { View::App } else if s.phone && s.focused && !s.call { View::Name } else { View::Nothing };
+        todo
+    }
+
+    /// The buttons in the open app; true = back.
+    fn buttons(&mut self, s: &Seen, fresh: u16, now: Instant, todo: &mut Todo) -> bool {
+        let Some(o) = &mut self.open else { return false };
+        o.event |= s.chosen == Chosen::Ours; // our tile chosen again under the app (the game still got the A): nothing more
+        o.moved |= !s.focused;
+        let Some(down) = s.pad else { o.repeat = None; return false };
+        let pressed = fresh & o.up;
+        if now.saturating_duration_since(o.since) >= SETTLE { o.up |= !down; }
+        if pressed & B != 0 { return true; }
+        if pressed & A != 0 { todo.presses.push(Press::PlayPause); }
+        // not while the volume is held: a thumb that rolls over the d-pad's edge skips no song
+        if down & (DPAD_UP | DPAD_DOWN) == 0 {
+            if pressed & DPAD_LEFT != 0 { todo.presses.push(Press::Previous); }
+            if pressed & DPAD_RIGHT != 0 { todo.presses.push(Press::Next); }
+        }
+        let volume = |button: u16| if button == DPAD_UP { Press::Louder } else { Press::Quieter };
+        o.repeat = o.repeat.filter(|(button, _)| down & button != 0);
+        for button in [DPAD_UP, DPAD_DOWN] {
+            if pressed & button != 0 { todo.presses.push(volume(button)); o.repeat = Some((button, now + HOLD)); }
+        }
+        if let Some((button, at)) = &mut o.repeat {
+            if now >= *at { todo.presses.push(volume(*button)); *at = now + REPEAT; }
+        }
+        false
+    }
+
+    /// Closes it; the log's line, with what shows how ViceHook does in this game.
+    fn close(&mut self, why: &str) -> Option<String> {
+        let o = self.open.take()?;
+        Some(format!("phone: the app was closed ({why}){}{}", if o.event { "" } else { "; no event came for it" },
+                     if o.moved { "; the focus moved under it: the game still gets the d-pad or the stick" } else { "" }))
+    }
+}
+
+// ---- drawing
+
+/// The cover's picture, on two textures in turn: ViceHook draws a layer again only when its calls changed, and of a
+/// picture only the texture's number counts (src/overlay.cpp).
+#[derive(Default)]
+struct Covers {
+    ids: [Option<i32>; 2],
+    now: usize,      // the one with the last cover
+    of: Option<u64>, // the last cover asked for
+    ok: bool,        // and it is in there
+}
+impl Covers {
+    /// The texture with cover `id` on it. `pixels` gives the cover's, `put` puts them on a texture (None: a new one) and
+    /// gives its number.
+    fn show(&mut self, id: Option<u64>, pixels: &dyn Fn() -> Option<Vec<u32>>, put: &dyn Fn(Option<i32>, &[u32]) -> Option<i32>) -> Option<i32> {
+        let id = id?;
+        if self.of != Some(id) {
+            let next = 1 - self.now;
+            let made = pixels().and_then(|px| put(self.ids[next], &px));
+            if made.is_some() { (self.ids[next], self.now) = (made, next); }
+            (self.of, self.ok) = (Some(id), made.is_some());
+        }
+        if self.ok { self.ids[self.now] } else { None }
+    }
+}
+
+/// Text is measured at this size, a fraction of the window's height: large, as ViceHook makes no text smaller than 6 pixels.
+const MEASURE: f32 = 0.1;
+/// Where VISE draws the phone's layer: its width and height as fractions of the window's
+/// (src/core/include/vise/game_ui_runtime.hpp, phone_screen_w_bits and phone_screen_h_bits).
+const VISE_SCREEN: (f32, f32) = (0.175, 0.485);
+
+/// What turns a width measured at MEASURE into the phone's, but for the text's size. None: the window's size is not known.
+///
+/// getTextWidth gives a text's width in pixels, at size * the window's height, as a fraction of the window's width
+/// (src/overlay.cpp; VISE's vicehook_raster.cpp measure_text_width). On the phone it is to be a fraction of its screen's
+/// width, with a size of its screen's height. A text's width goes with its height, so, all in pixels:
+///   phone = measured / MEASURE * size * (window's width / height) * (screen's height / width)
+/// The original's screen is 512 x 1024. VISE's is a part of the window, whose size cancels out.
+fn per_measured(vise: bool, window: Option<(f32, f32)>) -> Option<f32> {
+    if vise { return Some(VISE_SCREEN.1 / VISE_SCREEN.0 / MEASURE); }
+    let (w, h) = window.filter(|(w, h)| *w > 0.0 && *h > 0.0)?;
+    Some(1024.0 / 512.0 * w / h / MEASURE)
+}
+
+/// Text widths, each text measured once (a measure lays the text out, and a song's title is asked for many times).
+#[derive(Default)]
+struct Widths { known: HashMap<String, f32> }
+impl Widths {
+    /// The text's width on the phone, a fraction of its screen's; `measure` is ViceHook's at MEASURE. 0 = not known, as
+    /// before ViceHook has found the game's window: phone_screen.rs then goes by its own estimate.
+    fn get(&mut self, text: &str, size: f32, per_measured: Option<f32>, measure: &dyn Fn(&str) -> f32) -> f32 {
+        let Some(per) = per_measured else { return 0.0 };
+        let measured = self.known.get(text).copied().unwrap_or_else(|| measure(text));
+        if !measured.is_finite() || measured <= 0.0 { return 0.0; }
+        if !self.known.contains_key(text) {
+            if self.known.len() >= 500 { self.known.clear(); }
+            self.known.insert(text.into(), measured);
+        }
+        measured * per * size
+    }
+}
+
+/// The game window's size in pixels: the one in front, if it is this process's (while the phone is used it is).
+fn window() -> Option<(f32, f32)> {
+    unsafe {
+        let w = GetForegroundWindow();
+        let (mut pid, mut r) = (0u32, RECT { left: 0, top: 0, right: 0, bottom: 0 });
+        if w.is_null() || GetWindowThreadProcessId(w, &mut pid) == 0 || pid != std::process::id() || GetClientRect(w, &mut r) == 0 { return None; }
+        Some((r.right as f32, r.bottom as f32))
+    }
+}
+fn c_text(text: &str) -> CString { CString::new(text.replace('\0', " ")).unwrap_or_default() }
+
+// ---- the script
+
+/// Where the original cannot draw on the phone, a look at it makes a new graphics device, and that again every 5 s
+/// (src/present.cpp hookPhoneScreen): the game would stutter for ever.
+#[derive(Default)]
+struct Hooks { seen: bool, slow: u32, last: Option<Instant> }
+impl Hooks {
+    /// A look said `open` and took `took`. true = the third slow one in a row (the first always is: the hooks go in).
+    fn hopeless(&mut self, open: bool, took: Duration, now: Instant) -> bool {
+        self.seen |= open;
+        if self.seen || took < Duration::from_millis(20) { return false; }
+        let again = self.last.replace(now).is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(10));
+        self.slow = if again { self.slow + 1 } else { 1 };
+        self.slow >= 3
+    }
+}
+
+/// The rest of the mod, as the app sees it.
+struct Ours { press: fn(Press), now: fn() -> Now, cover_id: fn() -> Option<u64>, cover: fn() -> Option<(u64, Vec<u8>)>, open: fn(bool) }
+
+/// Waits (ms): nothing to do, the phone is closed, until the next frame.
+const IDLE: u32 = 500;
+const CLOSED: u32 = 100;
+const FRAME: u32 = 0;
+/// The tile is looked after this often.
+const TILE_EVERY: Duration = Duration::from_secs(1);
+/// phoneCall can take 0.1 s now and then (main.h).
+const CALL_EVERY: Duration = Duration::from_millis(400);
+/// The open app is put up again this often: the phone has one layer for all plugins, the last one shown.
+const SHOW_EVERY: Duration = Duration::from_millis(500);
+
+/// Everything the script does, one look at a time (step).
+struct Shell {
+    api: Api,
+    ours: Ours,
+    tile: Box<dyn Tile>,
+    state: State,
+    said: Vec<String>,        // for the log
+    off: bool,                // it cannot work here
+    has_tile: bool,
+    tile_due: Option<Instant>,
+    refused: Option<Instant>, // the tile is not taken, since then
+    told: [bool; 2],          // said once: that, and that the app cannot be shown
+    hooks: Hooks,
+    call: bool,
+    call_due: Option<Instant>,
+    up: View,                 // what of ours is on the phone
+    up_due: Option<Instant>,
+    layers: [i32; 2],         // ViceHook's numbers of ours, the name's and the app's (0: none yet)
+    drawn: Option<(Now, Option<i32>, bool)>, // what is on the app's: the song, its cover's texture, PlayStation names
+    covers: Covers,
+    widths: Widths,
+}
+
+impl Shell {
+    fn new(api: Api, ours: Ours) -> Shell {
+        Shell { api, ours, tile: Box::new(HookTile::new(api)), state: State::default(), said: Vec::new(), off: false, has_tile: false,
+                tile_due: None, refused: None, told: [false; 2], hooks: Hooks::default(), call: false, call_due: None, up: View::Nothing,
+                up_due: None, layers: [0; 2], drawn: None, covers: Covers::default(), widths: Widths::default() }
+    }
+
+    /// One look, `on` = `phone_app`; how long to wait then (ms).
+    fn step(&mut self, on: bool, now: Instant) -> u32 {
+        if !on || self.off { self.clear(now); return IDLE; }
+        if self.tile_due.is_none_or(|t| now >= t) { self.tile_due = Some(now + TILE_EVERY); self.keep_tile(now); }
+        if !self.has_tile { self.show(View::Nothing, now); self.state = State::default(); self.hold(false); return CLOSED; }
+        let t = Instant::now();
+        let phone = unsafe { (self.api.phone_screen_open)() } != 0;
+        if self.hooks.hopeless(phone, t.elapsed(), now) {
+            self.off = true;
+            self.said.push("phone: ViceHook cannot draw on the phone here (ViceHook.log says why): no app on it".into());
+            return FRAME;
+        }
+        let focused = phone && self.tile.focused();
+        self.look_for_a_call(phone && (focused || self.state.open.is_some()), now);
+        let pad = if phone || self.state.let_go.is_some() { self.pad() } else { None };
+        let seen = Seen { phone, focused, chosen: self.tile.chosen(), pad, call: self.call };
+        let todo = self.state.step(&seen, now);
+        self.said.extend(todo.say);
+        for p in todo.presses { (self.ours.press)(p); }
+        let shown = self.show(todo.view, now);
+        if !shown {
+            // the player would press the buttons of an app that is not there
+            self.said.extend(self.state.close("it cannot be shown"));
+            if !std::mem::replace(&mut self.told[1], true) { self.said.push("phone: ViceHook cannot show the app on the phone (said once)".into()); }
+        }
+        self.hold(shown && todo.hold);
+        if phone || todo.hold { FRAME } else { CLOSED }
+    }
+
+    /// The app has the pad, in this frame: HELD is kept from the game (which ends by itself), and pad.rs can know it.
+    fn hold(&self, app: bool) {
+        (self.ours.open)(app);
+        if app { unsafe { (self.api.hold_game_pad)(crate::OUR_MODULE, c"Side B Radio".as_ptr(), HELD as u32); } }
+    }
+
+    /// Nothing of ours is on the phone any more.
+    fn clear(&mut self, now: Instant) {
+        self.hold(false);
+        self.show(View::Nothing, now);
+        self.state = State::default();
+        (self.tile_due, self.refused, self.call_due, self.call) = (None, None, None, false);
+        if std::mem::take(&mut self.has_tile) {
+            self.tile.remove();
+            self.said.push("phone: the app's tile is taken away".into());
+        }
+    }
+
+    /// Adds the tile, and again after a reload of ViceHook's plugins, which takes all tiles.
+    fn keep_tile(&mut self, now: Instant) {
+        if self.has_tile && self.tile.there() { return; }
+        let had = self.has_tile;
+        self.has_tile = self.tile.add();
+        if self.has_tile {
+            self.refused = None;
+            if !had { self.said.push("phone: the app's tile is added: it is there when the phone is opened next".into()); }
+        } else if now.saturating_duration_since(*self.refused.get_or_insert(now)) >= Duration::from_secs(60) && !std::mem::replace(&mut self.told[0], true) {
+            self.said.push("phone: ViceHook has not taken the app's tile for a minute (no room for one more, or not in this game); it is asked on".into());
+        }
+    }
+
+    fn look_for_a_call(&mut self, wanted: bool, now: Instant) {
+        let Some(ask) = self.api.phone_call.filter(|_| wanted) else { (self.call, self.call_due) = (false, None); return };
+        if self.call_due.is_some_and(|t| now < t) { return; }
+        self.call_due = Some(now + CALL_EVERY);
+        let mut c = VhPhoneCall::default();
+        self.call = unsafe { ask(&mut c) } == 1 && matches!(c.state, 1..=3); // ringing, dialing, talking (main.h)
+    }
+
+    /// FALSE is not "nothing pressed": there is no pad, VISE's has not read it yet, or another plugin has the input.
+    fn pad(&self) -> Option<u16> {
+        let mut p = VhPad::default();
+        (unsafe { (self.api.get_pad_state)(&mut p) } != 0).then_some(p.buttons)
+    }
+
+    /// Puts that on the phone; false = the app cannot be shown, and nothing of ours is.
+    fn show(&mut self, view: View, now: Instant) -> bool {
+        let view = if view == View::Name && self.tile.named() { View::Nothing } else { view };
+        if view == View::App { self.draw_app(); }
+        // up_due: the app is put up again then, or a name that was refused is tried again
+        let waits = self.up_due.is_some_and(|t| now < t);
+        if view == self.up && (waits || self.up_due.is_none()) || view == View::Name && self.up == View::Nothing && waits { return true; }
+        if view == View::Name && self.layers[0] == 0 { self.layers[0] = self.record(0, &crate::phone_screen::name(), None); }
+        let layer = match view { View::Nothing => 0, View::Name => self.layers[0], View::App => self.layers[1] };
+        if layer != 0 && self.put(layer) {
+            (self.up, self.up_due) = (view, (view == View::App).then_some(now + SHOW_EVERY));
+            return true;
+        }
+        // VISE's takes off whatever is there, also another plugin's: only while ours is up, and once
+        if std::mem::take(&mut self.up) != View::Nothing { self.put(0); }
+        self.up_due = (view == View::Name).then_some(now + SHOW_EVERY);
+        view != View::App
+    }
+
+    /// ViceHook finds whose layer it is by the address this call returns to (main.h phoneScreenShow), so it must not
+    /// become a jump: something is left to do after it.
+    #[inline(never)]
+    fn put(&self, layer: i32) -> bool { std::hint::black_box(unsafe { (self.api.phone_screen_show)(layer) }) != 0 }
+
+    /// The app's screen, drawn again only when something on it changed.
+    fn draw_app(&mut self) {
+        let api = self.api;
+        let cover = self.covers.show((self.ours.cover_id)(), &|| (self.ours.cover)().map(|c| crate::phone_screen::cover_pixels(&c.1)), &|old, px| {
+            const SIDE: i32 = 256; // phone::cover
+            if px.len() != (SIDE * SIDE) as usize { return None; }
+            // refused: the number is not known any more (VISE's drops the oldest of many), so a new one
+            if let Some(t) = old.filter(|&t| unsafe { (api.set_texture_pixels)(t, px.as_ptr(), SIDE, SIDE) } != 0) { return Some(t); }
+            // the original counts from 0, VISE's from 1
+            Some(unsafe { (api.create_texture_from_pixels)(px.as_ptr(), SIDE, SIDE) }).filter(|&t| t >= i32::from(api.vise))
+        });
+        let sony = unsafe { (api.get_pad_kind)() } == 2; // main.h VH_PAD_PLAYSTATION
+        let want = ((self.ours.now)(), cover, sony);
+        if self.layers[1] != 0 && self.drawn.as_ref() == Some(&want) { return; }
+        let per = per_measured(api.vise, window());
+        let measure = |text: &str| {
+            let t = c_text(text);
+            // font 0 is the one record() draws with, and the only one of getTextWidth
+            if let Some(f) = api.get_text_width_font { return unsafe { f(t.as_ptr(), MEASURE, 0) }; }
+            api.get_text_width.map_or(0.0, |f| unsafe { f(t.as_ptr(), MEASURE) })
+        };
+        let widths = std::cell::RefCell::new(&mut self.widths);
+        let all = crate::phone_screen::screen(&want.0, cover.is_some(), sony, &|text, size| widths.borrow_mut().get(text, size, per, &measure));
+        self.layers[1] = self.record(self.layers[1], &all, cover);
+        self.drawn = Some(want);
+    }
+
+    /// Records a layer (0: a new one); its number, 0 when there is none.
+    fn record(&self, layer: i32, all: &[Draw], cover: Option<i32>) -> i32 {
+        let api = &self.api;
+        unsafe {
+            let mut n = (api.layer_begin)(layer);
+            if n < 1 && layer != 0 { n = (api.layer_begin)(0); } // the old one is gone
+            if n < 1 { return 0; }
+            for d in all {
+                match d {
+                    Draw::Rect { x, y, w, h, rgba } => (api.draw_rect)(*x, *y, *w, *h, *rgba),
+                    Draw::Text { text, x, y, size, rgba, align } => (api.draw_text_font)(c_text(text).as_ptr(), *x, *y, *size, *rgba, *align, 0),
+                    Draw::Poly { xy, rgba } => (api.draw_poly)(xy.as_ptr().cast(), xy.len() as i32, *rgba),
+                    Draw::Cover { x, y, w, h } => if let Some(t) = cover { (api.draw_image)(t, *x, *y, *w, *h, 1.0) },
+                }
+            }
+            (api.layer_end)();
+            n
+        }
+    }
+}
+
+// The way out before an unload. scriptUnregister alone is not enough: it only marks the script (src/core.cpp: dead = true),
+// from any thread, while the script may be in the middle of our code or just about to be switched to (runScripts looks at
+// the mark without the lock). VISE's cancels it at its next tick, and until then its scriptWait returns at once: a script
+// that still loops would hang the game. So the script ends itself: told to stop, it takes the layer, the tile and the
+// event away (VISE's removes a tile only for a script), and returns. Both allow that, though main.h says that a script
+// loops for ever (src/core.cpp scriptEntry; VISE's vise.h vise_script_fn), and nothing of ours is on its stack then. The
+// event's handler runs on the same thread, before the scripts: none is at work then, and none comes after it. Only now
+// is the script unregistered, and the DLL may go. While the game is paused there are no ticks, the script cannot end and
+// the DLL has to stay: lib.rs's start-up thread waits in stop(), and vi_link_stop gives up on that thread after 10 s.
+
+const NONE: u8 = 0;       // no script
+const REGISTERED: u8 = 1; // ViceHook has it, and has not started it yet
+const RUNNING: u8 = 2;
+const GONE: u8 = 3;       // it has ended
+
+struct Control { wanted: AtomicBool, stop: AtomicBool, script: AtomicU8 }
+impl Control { const NEW: Control = Control { wanted: AtomicBool::new(false), stop: AtomicBool::new(false), script: AtomicU8::new(NONE) }; }
+static CONTROL: Control = Control::NEW;
+static API: OnceLock<Api> = OnceLock::new();
+
+/// ViceHook calls it once, as a script on the game's script thread.
+extern "C" fn script() {
+    let Some(&api) = API.get() else { return };
+    let ours = Ours { press: crate::phone::press, now: crate::phone::now, cover_id: crate::phone::cover_id, cover: crate::phone::cover,
+                      open: |open| crate::phone::OPEN.store(open, Ordering::SeqCst) };
+    run_script(&CONTROL, Shell::new(api, ours), &|ms| unsafe { (api.script_wait)(ms) }, &say);
+}
+
+/// Until it is told to stop. No lock and no catch_unwind is open over `wait`: ViceHook may go on on another thread.
+fn run_script(c: &Control, mut shell: Shell, wait: &dyn Fn(u32), say: &dyn Fn(String)) {
+    c.script.store(RUNNING, Ordering::SeqCst);
+    let mut broken = false;
+    loop {
+        let stop = c.stop.load(Ordering::SeqCst);
+        let on = !stop && c.wanted.load(Ordering::SeqCst);
+        let mut ms = IDLE;
+        if !broken {
+            // a panic must not get into ViceHook, and the game goes on without the app (lib.rs log_panics has logged it)
+            match catch_unwind(AssertUnwindSafe(|| shell.step(on, Instant::now()))) {
+                Ok(next) => ms = next,
+                Err(_) => {
+                    broken = true;
+                    say("phone: that was a bug in the phone app: it is taken away until the next game start".into());
+                    let _ = catch_unwind(AssertUnwindSafe(|| shell.clear(Instant::now())));
+                }
+            }
+        }
+        for l in shell.said.drain(..) { say(l); }
+        if stop { break; }
+        wait(ms);
+    }
+    drop(shell);
+    c.script.store(GONE, Ordering::SeqCst);
+}
+
+/// So long without the script's end, and the log says what is waited for.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+fn stop_with(c: &Control, unregister: &dyn Fn(), say: &dyn Fn(String)) {
+    c.stop.store(true, Ordering::SeqCst);
+    let (t0, mut told) = (Instant::now(), false);
+    loop {
+        match c.script.load(Ordering::SeqCst) {
+            NONE => return,
+            RUNNING => {}
+            was => { // GONE, or never started: then this is its end, unless ViceHook starts it right now
+                unregister();
+                std::thread::sleep(Duration::from_millis(100)); // its last instructions after GONE, as in vi_link_stop
+                if c.script.load(Ordering::SeqCst) == was { return; }
+            }
+        }
+        if t0.elapsed() > PATIENCE && !std::mem::replace(&mut told, true) {
+            say("phone: the app's script has not ended yet (is the game paused?): the DLL has to stay until it has".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// lib.rs, at the unload: returns once none of our code can run on the game's script thread any more.
+pub fn stop() {
+    stop_with(&CONTROL, &|| if let Some(api) = API.get() { unsafe { (api.script_unregister)(crate::OUR_MODULE) } }, &|l| crate::log(&l));
+    write_log();
+}
+
+// ---- finding ViceHook
+
+/// link.rs: `phone_app`, at the start and whenever it changes. While it was never on, ViceHook is not looked for.
+pub fn configure(on: bool) { CONTROL.wanted.store(on, Ordering::SeqCst); }
+
+/// The script's log lines: poll() writes them, so that the game does not wait for the file.
+static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+fn said() -> std::sync::MutexGuard<'static, Vec<String>> { SAID.lock().unwrap_or_else(|p| p.into_inner()) }
+fn say(line: String) { said().push(line); }
+fn write_log() {
+    let lines = std::mem::take(&mut *said());
+    for l in lines { crate::log(&l); }
+}
+
+/// When ViceHook.dll is looked for, as it may come after us: every second for a minute, then hardly ever.
+struct Finder { since: Option<Instant>, next: Option<Instant>, told: bool, done: bool }
+impl Finder {
+    const NEW: Finder = Finder { since: None, next: None, told: false, done: false };
+    fn due(&mut self, now: Instant) -> bool {
+        if self.done || self.next.is_some_and(|t| now < t) { return false; }
+        self.next = Some(now + Duration::from_secs(if self.told { 30 } else { 1 }));
+        true
+    }
+    /// It is not there; what to log about that, once.
+    fn none(&mut self, now: Instant) -> Option<&'static str> {
+        if self.told || now.saturating_duration_since(*self.since.get_or_insert(now)) < Duration::from_secs(60) { return None; }
+        self.told = true;
+        Some("phone: phone_app = true needs ViceHook (VISE brings it), and there is none in this game: no app on the phone")
+    }
+}
+static FINDER: Mutex<Finder> = Mutex::new(Finder::NEW);
+
+/// lib.rs's start-up thread, 10 times a second: finds ViceHook once the app is wanted, and writes the script's log lines.
+pub fn poll() {
+    write_log();
+    if !CONTROL.wanted.load(Ordering::SeqCst) { return; }
+    let mut f = FINDER.lock().unwrap_or_else(|p| p.into_inner());
+    let now = Instant::now();
+    if !f.due(now) { return; }
+    let name: Vec<u16> = "ViceHook.dll".encode_utf16().chain(Some(0)).collect();
+    let m = unsafe { GetModuleHandleW(name.as_ptr()) };
+    if m.is_null() {
+        if let Some(l) = f.none(now) { crate::log(l); }
+        return;
+    }
+    f.done = true;
+    let find = |name: &str| unsafe { GetProcAddress(m, c_text(name).as_ptr().cast()) }.map(|p| p as usize);
+    match unsafe { Api::load(&find) } {
+        Err(missing) => crate::log(&format!("phone: ViceHook 0.31 or newer is needed, this one has no {}: no app on the phone", missing.join(", "))),
+        Ok(api) => {
+            let v = api.get_hook_version.map_or(0, |f| unsafe { f() }); // 0xMMmmpp
+            crate::log(&format!("phone: ViceHook {}.{}.{}{} found", v >> 16, v >> 8 & 0xFF, v & 0xFF, if api.vise { " (VISE's)" } else { "" }));
+            let _ = API.set(api);
+            CONTROL.script.store(REGISTERED, Ordering::SeqCst);
+            unsafe { (api.script_register)(crate::OUR_MODULE, script); }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn the_games_hash_of_a_name() {
+        // pairs from ViceHook's wiki (cpp-phone-and-hud.md) and VISE's docs/ui/phone.md
+        for (name, hash) in [("blip_location_bank", 0x8A71_66BC), ("input_context_b", 0x3B24_C470), ("cellphone", 0xC44A_10D7)] {
+            assert_eq!(joaat(name), hash, "{name}");
+        }
+        assert_ne!(APP, 0);
+    }
+
+    #[test]
+    fn the_structs_are_as_vicehook_has_them() {
+        assert_eq!(std::mem::size_of::<VhPad>(), 12); // main.h asserts it
+        assert_eq!(std::mem::size_of::<VhPhoneCall>(), 52);
+        assert_eq!(std::mem::offset_of!(VhPad, buttons), 0);
+        assert_eq!(std::mem::offset_of!(VhPhoneCall, state), 0);
+    }
+
+    #[test]
+    fn the_events_text_says_whether_it_was_our_tile() {
+        let event = |focused: u32, item: u32, home: bool| format!("{{\"focused\":{focused},\"item\":{item},\"home\":{home}}}");
+        assert_eq!(chosen(event(APP, LAUNCH, true).as_bytes()), Chosen::Ours);
+        assert_eq!(chosen(event(0x1234, LAUNCH, true).as_bytes()), Chosen::Other);
+        assert_eq!(chosen(event(APP, LAUNCH, false).as_bytes()), Chosen::Other);
+        assert_eq!(chosen(event(APP, 0xDE4D_21CB, true).as_bytes()), Chosen::Other); // the phone closes
+        let deep = "[".repeat(100_000);
+        for broken in ["", "null", "{}", "{\"focused\":", "[1,2]", "{\"focused\":\"x\",\"item\":-1,\"home\":3}", "\u{0}\u{1}", &deep] {
+            assert_eq!(chosen(broken.as_bytes()), Chosen::Nothing, "{broken:.20}");
+        }
+        assert_eq!(chosen(&[0xFF, 0xFE, b'{']), Chosen::Nothing);
+    }
+
+    // ---- the exports
+
+    extern "C" fn nothing() {}
+    /// Addresses that are never called.
+    fn all_but<'a>(gone: &'a [&'a str]) -> impl Fn(&str) -> Option<usize> + 'a {
+        move |name| (!gone.contains(&name)).then_some(nothing as extern "C" fn() as usize)
+    }
+
+    #[test]
+    fn a_missing_function_is_named_and_an_optional_one_is_not_needed() {
+        let missing = |gone: &[&str]| unsafe { Api::load(&all_but(gone)) }.err().unwrap_or_default();
+        assert_eq!(missing(&["holdGamePad"]), ["holdGamePad"]);
+        assert_eq!(missing(&["phoneAppAdd", "setTexturePixels"]), ["phoneAppAdd", "setTexturePixels"]);
+        assert!(missing(&["phoneCall", "getTextWidth", "getTextWidthFont", "getHookVersion", IS_VISE]).is_empty());
+        let old = unsafe { Api::load(&all_but(&["phoneCall", "getTextWidthFont", IS_VISE])) }.ok().unwrap();
+        assert!(old.phone_call.is_none() && old.get_text_width_font.is_none() && old.get_text_width.is_some() && !old.vise);
+        assert!(unsafe { Api::load(&all_but(&[])) }.ok().unwrap().vise);
+    }
+
+    #[test]
+    fn vicehook_is_looked_for_a_while_and_its_absence_is_said_once() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut f = Finder::NEW;
+        let (mut looks, mut said) = (0, Vec::new());
+        for tenth in 0..6000u64 { // ten minutes
+            let now = t0 + Duration::from_millis(100 * tenth);
+            if !f.due(now) { continue; }
+            looks += 1;
+            if let Some(l) = f.none(now) { said.push((tenth / 10, l)); }
+        }
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!((60..=62).contains(&said[0].0) && said[0].1.starts_with("phone: "), "{said:?}");
+        assert!((60..=90).contains(&looks), "{looks}");
+        f.done = true;
+        assert!(!f.due(at(100_000)));
+    }
+
+    #[test]
+    fn a_vicehook_that_cannot_reach_the_phones_picture_is_given_up() {
+        // upstream then makes a graphics device again and again, on the game's thread (hookPhoneScreen, every 5 s)
+        let t0 = Instant::now();
+        let (slow, quick) = (Duration::from_millis(80), Duration::from_micros(3));
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut h = Hooks::default();
+        let mut gave_up = None;
+        for k in 0..600u64 {
+            let took = if k % 50 == 0 { slow } else { quick };
+            if h.hopeless(false, took, at(100 * k)) { gave_up = Some(k); break; }
+        }
+        assert_eq!(gave_up, Some(100)); // the third
+        // the first look is always slow (the hooks go in), and the game may stutter now and then
+        let mut h = Hooks::default();
+        for k in 0..60_000u64 { assert!(!h.hopeless(false, if k % 600 == 0 { slow } else { quick }, at(100 * k)), "{k}"); }
+        // it was seen open: it works
+        let mut h = Hooks::default();
+        assert!(!h.hopeless(true, slow, at(0)));
+        for k in 0..100u64 { assert!(!h.hopeless(false, slow, at(100 * k))); }
+    }
+
+    // ---- the app
+
+    /// The app and a player, one frame after the other.
+    struct Play { app: State, now: Instant }
+    const FRAME: Duration = Duration::from_millis(16);
+    impl Play {
+        fn new() -> Play { Play { app: State::default(), now: Instant::now() } }
+        fn frame(&mut self, seen: Seen) -> Todo { self.now += FRAME; self.app.step(&seen, self.now) }
+        /// The same for `ms`; what the frames asked for: the presses, and whether all of them held the buttons.
+        fn hold(&mut self, seen: Seen, ms: u64) -> (Vec<Press>, bool) {
+            let (mut presses, mut held) = (Vec::new(), true);
+            for _ in 0..ms / 16 { let t = self.frame(seen); presses.extend(t.presses); held &= t.hold; }
+            (presses, held)
+        }
+        /// Opened by the A press, and A let go.
+        fn opened() -> Play {
+            let mut p = Play::new();
+            p.frame(ON_TILE);
+            assert_eq!(p.frame(pad(A)).view, View::App);
+            assert_eq!(p.hold(pad(A), 200), (vec![], true));
+            assert_eq!(p.hold(ON_TILE, 200), (vec![], true));
+            p
+        }
+    }
+    /// The phone is open, our tile has the focus, a pad with nothing pressed.
+    const ON_TILE: Seen = Seen { phone: true, focused: true, chosen: Chosen::Nothing, pad: Some(0), call: false };
+    fn pad(buttons: u16) -> Seen { Seen { pad: Some(buttons), ..ON_TILE } }
+    const OURS: Seen = Seen { chosen: Chosen::Ours, ..ON_TILE };
+    const OTHER: Seen = Seen { chosen: Chosen::Other, ..ON_TILE };
+
+    #[test]
+    fn the_name_shows_while_the_tile_has_the_focus() {
+        let mut p = Play::new();
+        let t = p.frame(ON_TILE);
+        assert_eq!((t.view, t.hold, t.presses.len()), (View::Name, false, 0));
+        assert_eq!(p.frame(Seen { focused: false, ..ON_TILE }).view, View::Nothing);
+        assert_eq!(p.frame(Seen { phone: false, ..ON_TILE }).view, View::Nothing); // the focus stays known after it closed
+        assert_eq!(p.frame(Seen { call: true, ..ON_TILE }).view, View::Nothing); // the call's screen is there now
+    }
+
+    #[test]
+    fn the_a_press_on_the_tile_opens_it_and_is_no_play_or_pause() {
+        let mut p = Play::new();
+        p.frame(ON_TILE);
+        let t = p.frame(pad(A));
+        assert_eq!((t.view, t.hold, t.presses.clone()), (View::App, true, vec![]));
+        assert!(t.say.as_deref().is_some_and(|l| l.contains("A press")), "{:?}", t.say);
+        // the event for the same press comes a frame later: nothing happens twice
+        let t = p.frame(Seen { chosen: Chosen::Ours, ..pad(A) });
+        assert_eq!((t.view, t.hold, t.presses.len(), t.say), (View::App, true, 0, None));
+        assert_eq!(p.hold(pad(A), 1000), (vec![], true));
+        assert_eq!(p.hold(ON_TILE, 100), (vec![], true));
+        // and the next one counts, once
+        assert_eq!(p.hold(pad(A), 1000), (vec![Press::PlayPause], true));
+    }
+
+    #[test]
+    fn the_event_opens_it_too_also_when_the_pad_is_read_a_moment_later() {
+        for late in 0..6 {
+            let mut p = Play::new();
+            p.frame(ON_TILE);
+            let t = p.frame(OURS);
+            assert_eq!((t.view, t.hold), (View::App, true));
+            assert!(t.say.as_deref().is_some_and(|l| l.contains("event")), "{:?}", t.say);
+            for _ in 0..late { assert!(p.frame(ON_TILE).presses.is_empty()); }
+            assert_eq!(p.hold(pad(A), 300), (vec![], true), "{late}");
+            assert_eq!(p.hold(ON_TILE, 100), (vec![], true));
+            assert_eq!(p.hold(pad(A), 100), (vec![Press::PlayPause], true));
+        }
+        // no pad that can be read: the event alone does it
+        let mut p = Play::new();
+        assert_eq!(p.frame(Seen { pad: None, ..OURS }).view, View::App);
+    }
+
+    #[test]
+    fn only_a_new_press_on_our_tile_opens_it() {
+        // held since before the phone, the focus or the pad was there
+        let mut p = Play::new();
+        assert_eq!(p.hold(pad(A), 100).0, []);
+        assert_eq!(p.frame(pad(A)).view, View::Name);
+        let mut p = Play::new();
+        p.frame(ON_TILE);
+        p.frame(Seen { pad: None, ..ON_TILE }); // nothing known, which is not "nothing pressed"
+        assert_eq!(p.frame(pad(A)).view, View::Name);
+        for not in [Seen { focused: false, ..pad(A) }, Seen { phone: false, ..pad(A) }, Seen { call: true, ..pad(A) }, pad(DPAD_LEFT), pad(X_BUTTON)] {
+            let mut p = Play::new();
+            p.frame(ON_TILE);
+            let t = p.frame(not);
+            assert!(t.view != View::App && !t.hold && t.say.is_none(), "{not:?}");
+        }
+        let mut p = Play::new();
+        assert_eq!(p.frame(OTHER).view, View::Name);
+        assert_eq!(p.frame(Seen { phone: false, ..OURS }).view, View::Nothing);
+    }
+    const X_BUTTON: u16 = 0x4000;
+
+    #[test]
+    fn the_buttons_do_what_the_app_says() {
+        let mut p = Play::opened();
+        for (button, press) in [(A, Press::PlayPause), (DPAD_LEFT, Press::Previous), (DPAD_RIGHT, Press::Next), (DPAD_UP, Press::Louder), (DPAD_DOWN, Press::Quieter)] {
+            assert_eq!(p.hold(pad(button), 200), (vec![press], true), "{press:?}");
+            assert_eq!(p.hold(ON_TILE, 60), (vec![], true));
+        }
+        // the player may be driving: the rest is the game's, and does nothing here
+        assert_eq!(p.hold(pad(!HELD), 500), (vec![], true));
+        assert_eq!(HELD, 0x300F);
+        // the thumb rolls over the d-pad's edge while it holds the volume: no song is skipped
+        assert_eq!(p.hold(pad(DPAD_UP), 100).0, [Press::Louder]);
+        assert_eq!(p.hold(pad(DPAD_UP | DPAD_LEFT), 100).0, []);
+    }
+
+    #[test]
+    fn the_volume_repeats_while_it_is_held() {
+        let mut p = Play::opened();
+        let mut at = Vec::new();
+        for k in 0..100u64 { if p.frame(pad(DPAD_UP)).presses == [Press::Louder] { at.push(k * 16); } }
+        assert_eq!(at.len(), 5, "{at:?}"); // 0, 0.4, 0.7, 1.0 and 1.3 s, of 1.6
+        for (is, want) in at.iter().zip([0u64, 400, 700, 1000, 1300]) { assert!((want..want + 40).contains(is), "{at:?}"); }
+        assert_eq!(p.hold(ON_TILE, 500).0, []);
+        assert_eq!(p.hold(pad(DPAD_DOWN), 500).0, [Press::Quieter; 2]);
+        // a skip does not repeat
+        assert_eq!(p.hold(ON_TILE, 60).0, []);
+        assert_eq!(p.hold(pad(DPAD_RIGHT), 2000).0, [Press::Next]);
+        // nor does the volume while nothing is known of the pad; what is down after that is no new press
+        assert_eq!(p.hold(ON_TILE, 60).0, []);
+        assert_eq!(p.hold(pad(DPAD_UP), 60).0, [Press::Louder]);
+        assert_eq!(p.hold(Seen { pad: None, ..ON_TILE }, 2000), (vec![], true));
+        assert_eq!(p.hold(pad(DPAD_UP), 2000).0, []);
+    }
+
+    #[test]
+    fn b_goes_back_and_the_game_does_not_get_that_press() {
+        let mut p = Play::opened();
+        let t = p.frame(pad(B));
+        assert_eq!((t.view, t.hold, t.presses.len()), (View::Name, true, 0));
+        assert!(t.say.is_some());
+        assert_eq!(p.hold(pad(B), 500), (vec![], true)); // still down: still kept from the game
+        let t = p.frame(pad(A)); // rolled over to A: that is not let go yet, and opens nothing
+        assert_eq!((t.view, t.hold), (View::Name, true));
+        assert!(!p.frame(ON_TILE).hold); // all up: the game has its buttons back
+        assert_eq!(p.frame(pad(A)).view, View::App); // and it opens again
+        // held for ever, or a pad that is gone: two seconds
+        for stuck in [pad(B), Seen { pad: None, ..ON_TILE }] {
+            let mut p = Play::opened();
+            p.frame(pad(B));
+            assert!(p.hold(stuck, 1900).1);
+            p.hold(stuck, 200);
+            assert!(!p.frame(stuck).hold);
+        }
+    }
+
+    #[test]
+    fn it_closes_with_the_phone_for_a_call_and_for_another_app() {
+        for (why, seen) in [("phone", Seen { phone: false, ..ON_TILE }), ("call", Seen { call: true, ..ON_TILE }), ("something else", OTHER)] {
+            let mut p = Play::opened();
+            let t = p.frame(seen);
+            assert!(t.view != View::App && !t.hold, "{why}");
+            assert!(t.say.as_deref().is_some_and(|l| l.contains(why)), "{why}: {:?}", t.say);
+            let t = p.frame(ON_TILE);
+            assert!(t.view == View::Name && !t.hold && t.say.is_none(), "{why}");
+        }
+    }
+
+    #[test]
+    fn the_stick_under_the_app_does_not_close_it_and_the_log_says_so() {
+        let mut p = Play::opened();
+        let away = Seen { focused: false, ..ON_TILE };
+        assert_eq!(p.hold(away, 1000), (vec![], true));
+        assert_eq!(p.frame(away).view, View::App);
+        assert_eq!(p.frame(Seen { focused: false, ..pad(A) }).presses, [Press::PlayPause]);
+        let t = p.frame(Seen { focused: false, ..pad(B) });
+        assert_eq!((t.view, t.hold), (View::Nothing, true));
+        let moved = t.say.unwrap();
+        let mut p = Play::opened();
+        p.frame(OURS); // the event for our own tile again: nothing
+        assert_eq!(p.frame(ON_TILE).view, View::App);
+        let stayed = p.frame(pad(B)).say.unwrap();
+        assert!(moved.contains("focus moved") && !stayed.contains("focus moved"), "{moved} / {stayed}");
+        assert!(moved.contains("no event") && !stayed.contains("no event"), "{moved} / {stayed}");
+    }
+
+    // ---- drawing
+
+    #[test]
+    fn covers_take_turns_on_two_textures() {
+        let made = RefCell::new(Vec::new());
+        let put = |old: Option<i32>, _: &[u32]| -> Option<i32> {
+            made.borrow_mut().push(old);
+            Some(old.unwrap_or(made.borrow().iter().filter(|m| m.is_none()).count() as i32 - 1)) // ids 0, 1, ..: 0 is a good one
+        };
+        let mut c = Covers::default();
+        let px = || Some(vec![0u32; 4]);
+        let mut last = None;
+        for (id, want) in [(7, 0), (8, 1), (9, 0), (10, 1)] {
+            assert_eq!(c.show(Some(id), &px, &put), Some(want));
+            assert_eq!(c.show(Some(id), &px, &put), Some(want)); // the same cover: nothing is sent
+            assert_ne!(Some(want), last);
+            last = Some(want);
+        }
+        assert_eq!(*made.borrow(), [None, None, Some(0), Some(1)]);
+        assert_eq!(c.show(None, &px, &put), None);
+        assert_eq!(c.show(Some(10), &px, &put), Some(1)); // still in there
+        assert_eq!(made.borrow().len(), 4);
+        // it takes no pixels: no picture, asked once for this cover
+        let refused = RefCell::new(0);
+        let no = |_: Option<i32>, _: &[u32]| { *refused.borrow_mut() += 1; None };
+        assert_eq!((c.show(Some(11), &px, &no), c.show(Some(11), &px, &no)), (None, None));
+        assert_eq!(*refused.borrow(), 1);
+        assert_eq!(c.show(Some(12), &|| None, &put), None); // gone meanwhile
+        assert!(c.show(Some(13), &px, &put).is_some());
+    }
+
+    #[test]
+    fn a_width_measured_for_the_window_is_the_phones() {
+        // a font whose letters are 0.6 of its height wide, measured as ViceHook does: pixels at that size / the window's width
+        let measured = |n: f32, win: (f32, f32)| n * 0.6 * MEASURE * win.1 / win.0;
+        for win in [(1920.0, 1080.0), (3440.0, 1440.0), (1280.0, 1024.0)] {
+            // upstream: the phone's picture, 512 x 1024
+            let w = measured(10.0, win) * per_measured(false, Some(win)).unwrap() * 0.04;
+            assert!((w - 10.0 * 0.6 * 0.04 * 1024.0 / 512.0).abs() < 1e-4, "{win:?} {w}");
+            // VISE: 0.175 x 0.485 of the window
+            let w = measured(10.0, win) * per_measured(true, None).unwrap() * 0.04;
+            assert!((w - 10.0 * 0.6 * 0.04 * 0.485 * win.1 / (0.175 * win.0)).abs() < 1e-4, "{win:?} {w}");
+        }
+        assert_eq!(per_measured(false, None), None);
+        assert_eq!(per_measured(false, Some((0.0, 1080.0))), None);
+        assert_eq!(c_text("No\0Idea").as_c_str(), c"No Idea");
+    }
+
+    #[test]
+    fn a_text_is_measured_once_and_no_width_is_0() {
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let mut w = Widths::default();
+            assert_eq!(w.get("No Idea", 0.04, Some(3.0), &|_| bad), 0.0, "{bad}");
+            assert!(w.get("No Idea", 0.04, Some(3.0), &|_| 0.05) > 0.0, "{bad}"); // asked again: the window is there now
+            assert_eq!(w.get("No Idea", 0.04, None, &|_| 0.05), 0.0);
+        }
+        let asked = RefCell::new(0);
+        let measure = |_: &str| { *asked.borrow_mut() += 1; 0.05 };
+        let mut w = Widths::default();
+        let one = w.get("No Idea", 0.04, Some(3.0), &measure);
+        assert!((one - 0.05 * 3.0 * 0.04).abs() < 1e-6);
+        assert!((w.get("No Idea", 0.08, Some(3.0), &measure) - 2.0 * one).abs() < 1e-6);
+        assert_eq!(*asked.borrow(), 1);
+        for k in 0..5000 { w.get(&k.to_string(), 0.04, Some(3.0), &measure); }
+        assert!(w.known.len() <= 500);
+    }
+
+    // ---- all of it, on a ViceHook of our own
+
+    #[derive(Default)]
+    struct Hook {
+        calls: Vec<String>, tiles: Vec<u32>, room: bool, focused: u32, open: bool, pad: Option<u16>, call: i32, holds: u32,
+        layers: i32, recording: i32, screen: i32, shows: bool, textures: i32, subscribed: i32, pressed: Vec<Press>, now: Now, cover: Option<u64>, bug: bool, has_pad: bool,
+        event: Option<(Handler, *mut c_void)>,
+    }
+    thread_local! { static HOOK: RefCell<Hook> = RefCell::new(Hook { room: true, shows: true, pad: Some(0), ..Hook::default() }); }
+    fn hook<T>(f: impl FnOnce(&mut Hook) -> T) -> T { HOOK.with(|h| f(&mut h.borrow_mut())) }
+    fn count(call: &str) -> usize { hook(|h| h.calls.iter().filter(|c| c.starts_with(call)).count()) }
+
+    fn fake() -> Api {
+        extern "C" fn register(_: HMODULE, _: extern "C" fn()) {}
+        extern "C" fn unregister(_: HMODULE) {}
+        extern "C" fn wait(_: u32) {}
+        extern "C" fn add(id: u32, icon: u64) -> Bool {
+            assert_eq!(icon, ICON);
+            hook(|h| { h.calls.push("add".into()); if h.room && !h.tiles.contains(&id) { h.tiles.push(id); } h.room.into() })
+        }
+        extern "C" fn remove(id: u32) -> Bool { hook(|h| { h.calls.push("remove".into()); h.tiles.retain(|t| *t != id); 1 }) }
+        extern "C" fn shown(id: u32) -> i32 { hook(|h| if h.tiles.contains(&id) { 0 } else { -1 }) }
+        extern "C" fn focused() -> u32 { hook(|h| h.focused) }
+        extern "C" fn show(layer: i32) -> Bool { hook(|h| { h.calls.push(format!("show {layer}")); if h.shows { h.screen = layer; } h.shows.into() }) }
+        extern "C" fn open() -> Bool { hook(|h| h.open.into()) }
+        extern "C" fn subscribe(_: HMODULE, name: *const c_char, handler: Handler, to: *mut c_void) -> i32 {
+            assert_eq!(unsafe { CStr::from_ptr(name) }, c"phone_select");
+            hook(|h| { h.event = Some((handler, to)); h.subscribed += 1; h.calls.push(format!("subscribe {}", h.subscribed)); h.subscribed })
+        }
+        extern "C" fn unsubscribe(id: i32) -> Bool { hook(|h| { h.calls.push(format!("unsubscribe {id}")); 1 }) }
+        extern "C" fn begin(layer: i32) -> i32 {
+            hook(|h| { assert_eq!(h.recording, 0); if layer == 0 { h.layers += 1; } h.recording = if layer == 0 { h.layers } else { layer };
+                       let n = h.recording; h.calls.push(format!("layer {n}")); n })
+        }
+        extern "C" fn end() { hook(|h| { assert_ne!(h.recording, 0); h.recording = 0 }) }
+        extern "C" fn rect(_: f32, _: f32, _: f32, _: f32, _: u32) { hook(|h| assert_ne!(h.recording, 0)) }
+        extern "C" fn text(t: *const c_char, _: f32, _: f32, _: f32, _: u32, _: i32, font: i32) {
+            assert_eq!(font, 0);
+            hook(|h| { assert_ne!(h.recording, 0); h.calls.push(format!("text {}", unsafe { CStr::from_ptr(t) }.to_str().unwrap())) })
+        }
+        extern "C" fn poly(xy: *const f32, n: i32, _: u32) {
+            assert!((3..=64).contains(&n)); // main.h
+            let xy = unsafe { std::slice::from_raw_parts(xy, 2 * n as usize) };
+            assert!(xy.iter().all(|v| (0.0..=1.0).contains(v)), "{xy:?}");
+            hook(|h| h.calls.push("poly".into()))
+        }
+        extern "C" fn image(t: i32, _: f32, _: f32, _: f32, _: f32, _: f32) { hook(|h| h.calls.push(format!("image {t}"))) }
+        extern "C" fn texture(_: *const u32, w: i32, h: i32) -> i32 { assert_eq!((w, h), (256, 256)); hook(|h| { h.textures += 1; h.textures - 1 }) }
+        extern "C" fn pixels(_: i32, _: *const u32, _: i32, _: i32) -> Bool { 1 }
+        extern "C" fn pad(out: *mut VhPad) -> Bool {
+            hook(|h| { unsafe { *out = VhPad { buttons: h.pad.unwrap_or(0), ..VhPad::default() } }; h.pad.is_some().into() })
+        }
+        extern "C" fn kind() -> i32 { 1 }
+        extern "C" fn hold(_: HMODULE, _: *const c_char, mask: u32) -> Bool { assert_eq!(mask, 0x300F); hook(|h| h.holds += 1); 1 }
+        extern "C" fn call(out: *mut VhPhoneCall) -> i32 {
+            hook(|h| { h.calls.push("call".into()); unsafe { (*out).state = h.call }; (h.call != 0).into() })
+        }
+        Api { script_register: register, script_unregister: unregister, script_wait: wait, phone_app_add: add, phone_app_remove: remove, phone_app_shown: shown,
+              phone_focused_app: focused, phone_screen_show: show, phone_screen_open: open, event_subscribe: subscribe, event_unsubscribe: unsubscribe,
+              layer_begin: begin, layer_end: end, draw_rect: rect, draw_text_font: text, draw_poly: poly, draw_image: image,
+              create_texture_from_pixels: texture, set_texture_pixels: pixels, get_pad_state: pad, get_pad_kind: kind, hold_game_pad: hold,
+              phone_call: Some(call), get_text_width: None, get_text_width_font: None, get_hook_version: None, vise: false }
+    }
+    fn shell() -> Shell {
+        Shell::new(fake(), Ours {
+            press: |p| hook(|h| h.pressed.push(p)),
+            now: || hook(|h| { assert!(!h.bug, "a bug, as the test wants it"); h.now.clone() }),
+            cover_id: || hook(|h| h.cover),
+            cover: || hook(|h| h.cover.map(|id| (id, vec![0; 256 * 256 * 4]))),
+            open: |o| hook(|h| h.has_pad = o),
+        })
+    }
+    /// The script and its clock.
+    struct Run { shell: Shell, now: Instant }
+    impl Run {
+        fn new() -> Run { Run { shell: shell(), now: Instant::now() } }
+        /// One look; how long it waits then.
+        fn step(&mut self) -> u32 { self.now += FRAME; self.shell.step(true, self.now) }
+        fn on_tile() -> Run {
+            let mut r = Run::new();
+            r.step();
+            hook(|h| (h.open, h.focused) = (true, APP));
+            r.now += Duration::from_secs(1);
+            r.step();
+            r
+        }
+        fn press(&mut self, buttons: u16) { hook(|h| h.pad = Some(buttons)); self.step(); }
+        fn opened() -> Run {
+            let mut r = Run::on_tile();
+            r.press(A);
+            r.press(0);
+            r.now += Duration::from_secs(1);
+            r.step();
+            r
+        }
+    }
+
+    #[test]
+    fn the_app_from_its_tile_to_the_way_back() {
+        let mut r = Run::on_tile();
+        assert_eq!(hook(|h| h.tiles.clone()), [APP]);
+        assert_eq!((count("show 1"), hook(|h| h.screen)), (1, 1)); // its name
+        for _ in 0..200 { r.step(); }
+        assert_eq!((count("show"), count("layer")), (1, 1)); // drawn and put up once
+        hook(|h| { h.now = Now { spotify: true, title: "No\0Idea".into(), ..Now::default() }; h.cover = Some(5); });
+        assert!(!hook(|h| h.has_pad));
+        r.press(A);
+        assert_eq!((hook(|h| h.screen), hook(|h| h.holds)), (2, 1));
+        assert_eq!((count("text No Idea"), count("text Cross"), count("image 0")), (1, 0, 1));
+        assert!(count("poly") > 0);
+        for _ in 0..20 { r.press(0); }
+        assert!(hook(|h| h.has_pad));
+        assert_eq!((count("layer 2"), hook(|h| h.holds)), (1, 21)); // nothing new: not drawn again; held in every frame
+        r.press(A);
+        assert_eq!(hook(|h| h.pressed.clone()), [Press::PlayPause]);
+        hook(|h| h.now.playing = true);
+        r.step();
+        hook(|h| h.cover = Some(6));
+        r.step();
+        assert_eq!((count("layer 2"), count("image 0"), count("image 1")), (3, 2, 1));
+        r.press(B);
+        assert_eq!(hook(|h| (h.screen, h.has_pad)), (1, true)); // B is still down
+        r.press(0);
+        let holds = hook(|h| h.holds);
+        r.step();
+        assert_eq!(hook(|h| (h.holds, h.has_pad)), (holds, false));
+        // the focus goes on to the next tile: our layer comes off, once
+        hook(|h| h.focused = 77);
+        for _ in 0..50 { r.step(); }
+        assert_eq!((count("show 0"), hook(|h| h.screen)), (1, 0));
+        let said = std::mem::take(&mut r.shell.said);
+        assert_eq!(said.len(), 3, "{said:?}"); // the tile, opened, closed
+        assert!(said.iter().all(|l| l.starts_with("phone: ")), "{said:?}");
+    }
+
+    #[test]
+    fn the_phones_event_opens_it_and_another_apps_closes_it() {
+        let mut r = Run::on_tile();
+        let event = |json: Option<&str>| {
+            let (handler, to) = hook(|h| h.event.unwrap());
+            let json = json.map(c_text);
+            handler(c"phone_select".as_ptr(), json.as_ref().map_or(std::ptr::null(), |j| j.as_ptr()), to);
+        };
+        for nothing in [None, Some(""), Some("{\"focused\":")] { event(nothing); r.step(); assert_eq!(hook(|h| h.screen), 1); }
+        hook(|h| h.pad = None); // a keyboard
+        event(Some(&format!("{{\"focused\":{APP},\"item\":{LAUNCH},\"home\":true}}")));
+        for _ in 0..50 { r.step(); }
+        assert_eq!(hook(|h| (h.screen, h.has_pad)), (2, true));
+        event(Some(&format!("{{\"focused\":77,\"item\":{LAUNCH},\"home\":true}}")));
+        r.step();
+        assert_eq!(hook(|h| (h.screen, h.has_pad)), (1, false));
+    }
+
+    #[test]
+    fn a_b_that_closes_the_phone_too_keeps_nothing_after_it_is_let_go() {
+        let mut r = Run::opened();
+        r.press(B);
+        hook(|h| h.open = false); // the game got it as well
+        r.step();
+        assert!(hook(|h| h.has_pad)); // still down
+        r.press(0);
+        let holds = hook(|h| h.holds);
+        for _ in 0..10 { r.step(); }
+        assert_eq!(hook(|h| (h.holds, h.has_pad, h.screen)), (holds, false, 0));
+    }
+
+    #[test]
+    fn another_ones_layer_is_left_alone() {
+        let mut r = Run::new();
+        hook(|h| h.open = true);
+        for _ in 0..200 { r.step(); }
+        assert_eq!(count("show"), 0);
+        r.shell.step(false, r.now);
+        assert_eq!(count("show"), 0);
+        // over the open app it does not stay: the app has the buttons
+        let mut r = Run::opened();
+        hook(|h| h.screen = 99);
+        r.now += Duration::from_secs(1);
+        r.step();
+        assert_eq!(hook(|h| h.screen), 2);
+    }
+
+    #[test]
+    fn switched_off_while_it_is_open_everything_is_taken_away() {
+        let mut r = Run::opened();
+        let holds = hook(|h| h.holds);
+        assert!(r.shell.step(false, r.now) >= 100);
+        assert_eq!(hook(|h| (h.tiles.len(), h.screen, h.holds, h.has_pad)), (0, 0, holds, false));
+        assert_eq!((count("unsubscribe 1"), count("remove"), count("show 0")), (1, 1, 1));
+        for _ in 0..50 { r.shell.step(false, r.now); }
+        assert_eq!((count("unsubscribe"), count("remove"), count("show 0")), (1, 1, 1));
+        r.now += Duration::from_secs(2);
+        r.press(0);
+        assert_eq!(hook(|h| (h.tiles.clone(), h.screen)), (vec![APP], 1)); // on again: its name, not the app
+        assert_eq!(r.shell.said.len(), 4, "{:?}", r.shell.said); // added, opened, taken away, added
+    }
+
+    #[test]
+    fn a_tile_that_is_gone_is_added_again_and_a_refusal_is_said_once() {
+        let mut r = Run::on_tile();
+        hook(|h| h.tiles.clear()); // ViceHook loaded its plugins again
+        r.now += Duration::from_secs(2);
+        r.step();
+        assert_eq!(hook(|h| h.tiles.clone()), [APP]);
+        assert_eq!((count("unsubscribe 1"), count("subscribe 2")), (1, 1));
+        assert_eq!(r.shell.said.len(), 1, "{:?}", r.shell.said);
+
+        hook(|h| { h.tiles.clear(); h.room = false; h.calls.clear(); });
+        let mut r = Run::new();
+        for tenth in 0..3000 {
+            r.now += Duration::from_millis(100);
+            assert!(r.shell.step(true, r.now) > 0);
+            assert_eq!(r.shell.said.len(), usize::from(tenth >= 600), "{tenth}: {:?}", r.shell.said);
+        }
+        assert!((290..=310).contains(&count("add")), "{}", count("add"));
+        hook(|h| h.room = true);
+        r.now += Duration::from_secs(1);
+        r.step();
+        assert_eq!((r.shell.said.len(), hook(|h| h.tiles.len())), (2, 1));
+    }
+
+    #[test]
+    fn a_call_is_asked_for_seldom_and_gives_the_buttons_back() {
+        let mut r = Run::opened();
+        hook(|h| h.calls.clear());
+        for _ in 0..125 { r.step(); } // two seconds
+        assert!((4..=8).contains(&count("call")), "{}", count("call"));
+        hook(|h| h.call = 1); // it rings
+        for _ in 0..40 { r.step(); }
+        let holds = hook(|h| h.holds);
+        r.press(A); // the player answers
+        assert_eq!(hook(|h| (h.screen, h.holds, h.pressed.len())), (0, holds, 0));
+        hook(|h| h.call = 4); // over
+        for _ in 0..40 { r.press(0); }
+        assert_eq!(hook(|h| h.screen), 1);
+        // the phone is closed: not asked at all
+        hook(|h| { h.open = false; h.calls.clear(); });
+        for _ in 0..200 { assert!(r.step() > 0); }
+        assert_eq!(count("call"), 0);
+    }
+
+    #[test]
+    fn an_app_that_cannot_be_shown_keeps_no_buttons() {
+        let mut r = Run::on_tile();
+        hook(|h| h.shows = false);
+        r.press(A);
+        for _ in 0..125 { r.press(0); } // two seconds
+        assert!((4..=8).contains(&count("show 1")), "{}", count("show 1")); // nor is the name tried in every frame
+        r.press(A);
+        for _ in 0..10 { r.press(0); }
+        assert_eq!(hook(|h| (h.holds, h.has_pad, h.screen)), (0, false, 1)); // 1: this ViceHook took nothing off either
+        assert_eq!(r.shell.said.iter().filter(|l| l.contains("said once")).count(), 1, "{:?}", r.shell.said);
+        hook(|h| h.shows = true);
+        r.now += Duration::from_secs(1);
+        r.press(A);
+        assert_eq!(hook(|h| (h.holds, h.screen)), (1, 2));
+    }
+
+    // ---- its script
+
+    #[test]
+    fn the_script_ends_itself_before_the_dll_may_go() {
+        static C: Control = Control::NEW;
+        static OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        C.wanted.store(true, Ordering::SeqCst);
+        C.script.store(REGISTERED, Ordering::SeqCst);
+        let script = std::thread::spawn(|| {
+            hook(|h| (h.open, h.focused) = (true, APP));
+            run_script(&C, shell(), &|ms| std::thread::sleep(Duration::from_millis(ms.min(5).into())), &|l| OUT.lock().unwrap().push(l));
+            hook(|h| (h.tiles.len(), h.screen, h.has_pad))
+        });
+        while OUT.lock().unwrap().is_empty() { std::thread::sleep(Duration::from_millis(1)); }
+        std::thread::sleep(Duration::from_millis(50));
+        let gone = Mutex::new(0);
+        stop_with(&C, &|| { assert_eq!(C.script.load(Ordering::SeqCst), GONE); *gone.lock().unwrap() += 1 }, &|l| panic!("{l}"));
+        assert_eq!(*gone.lock().unwrap(), 1);
+        assert_eq!(script.join().unwrap(), (0, 0, false));
+    }
+
+    #[test]
+    fn a_script_that_never_began_is_only_unregistered() {
+        let c = Control::NEW;
+        stop_with(&c, &|| panic!("nothing was registered"), &|l| panic!("{l}"));
+        c.script.store(REGISTERED, Ordering::SeqCst);
+        let gone = Mutex::new(0);
+        stop_with(&c, &|| *gone.lock().unwrap() += 1, &|l| panic!("{l}"));
+        assert_eq!(*gone.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_paused_game_makes_the_unload_wait_and_that_is_said_once() {
+        static C: Control = Control::NEW;
+        static OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        C.script.store(RUNNING, Ordering::SeqCst);
+        let stop = std::thread::spawn(|| stop_with(&C, &|| assert_eq!(C.script.load(Ordering::SeqCst), GONE), &|l| OUT.lock().unwrap().push(l)));
+        std::thread::sleep(PATIENCE + Duration::from_millis(700));
+        assert!(!stop.is_finished());
+        assert_eq!(OUT.lock().unwrap().len(), 1);
+        C.script.store(GONE, Ordering::SeqCst); // the game goes on
+        stop.join().unwrap();
+        assert_eq!(OUT.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_bug_of_ours_takes_the_app_away_and_not_the_game() {
+        let c = Control::NEW;
+        c.wanted.store(true, Ordering::SeqCst);
+        hook(|h| (h.open, h.focused) = (true, APP));
+        let (rounds, out) = (RefCell::new(0), RefCell::new(Vec::new()));
+        run_script(&c, shell(), &|ms| {
+            let mut n = rounds.borrow_mut();
+            *n += 1;
+            match *n {
+                5 => hook(|h| { h.bug = true; h.pad = Some(A) }), // the app opens and asks what to show
+                7 => assert_eq!(hook(|h| (h.tiles.len(), h.screen, h.has_pad, ms >= 100)), (0, 0, false, true)),
+                50 => c.stop.store(true, Ordering::SeqCst),
+                _ => {}
+            }
+        }, &|l| out.borrow_mut().push(l));
+        assert_eq!(*rounds.borrow(), 50);
+        assert_eq!(c.script.load(Ordering::SeqCst), GONE);
+        let out = out.into_inner();
+        assert_eq!(out.iter().filter(|l| l.contains("bug")).count(), 1, "{out:?}");
+    }
+}
