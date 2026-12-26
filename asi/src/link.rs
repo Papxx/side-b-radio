@@ -20,7 +20,7 @@
 //! Unload: tools/inject.py calls vi_link_stop first, which waits until the thread has fully exited; DLL code must not
 //! be running on any thread when FreeLibrary unmaps it.
 use crate::game::*;
-use crate::settings::{pressed_db, station_db, Settings};
+use crate::settings::{press_range, pressed_db, station_db, Settings};
 use crate::{log, songs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -112,6 +112,8 @@ struct Link {
     ours_playing: bool,      // Spotify was playing for our station (only then do we pause it when the player leaves)
     last_state: String,
     last_song: (String, String),
+    shown: (String, String),        // the text on the wheel: last_song, or with wheel_hints more (show)
+    volume_up: Option<(Instant, String)>, // wheel_hints: the volume, just changed with the controller
     last_err: String,
     // all the song's artists (artists.rs, Spotify's accessibility tree; the media session has the first one only)
     artists: crate::artists::Artists,
@@ -180,7 +182,7 @@ fn run() {
     set_sound(&set, set.volume_db);
     let mut l = Link { vol: crate::inject::SpotifyVolume::new(), last_stats: Instant::now(), left_at: None, last_want: false,
                        last_playing: false, mgr: None, next_mgr_try: Instant::now(), ours_playing: false, last_state: String::new(),
-                       last_song: (String::new(), String::new()), last_err: String::new(),
+                       last_song: (String::new(), String::new()), shown: (String::new(), String::new()), volume_up: None, last_err: String::new(),
                        artists: crate::artists::Artists::new(), raw: (String::new(), String::new(), String::new(), -2), all: None, read_since: None,
                        next_read: Instant::now(), last_early: 0,
                        last_carrier: f32::NAN.to_bits(), last_sid: 0x10000, pause_on_start: true, continuous: false, start_check: None,
@@ -218,6 +220,7 @@ fn run() {
             #[cfg(feature = "dev")] crate::rec::drain();
             crate::songs::report();
             l.volume_presses(); // here, not in tick(): each press is heard at once, without a look at Spotify
+            l.show();
             if want_now() != l.last_want || l.read_due() || l.art.due() || crate::pad::pending() { break; }
         }
     }
@@ -383,7 +386,10 @@ impl Link {
     fn volume_presses(&mut self) {
         let presses = crate::pad::take_volume_steps();
         if presses == 0 || !want_now() { return; }
-        let db = pressed_db(self.pad_volume.unwrap_or(self.set.volume_db), crate::eq::boost_db(), presses);
+        let boost = crate::eq::boost_db();
+        let db = pressed_db(self.pad_volume.unwrap_or(self.set.volume_db), boost, presses);
+        let (min, max) = press_range(boost);
+        self.volume_up = Some((Instant::now(), crate::hints::volume(db, min, max)));
         self.pad_volume = Some(db);
         set_sound(&self.set, db);
         log(&format!("pad: the station's volume is now {db:+.1} dB (volume_db = {db} in vi_radio.toml would keep it)"));
@@ -393,9 +399,22 @@ impl Link {
     fn publish_song(&mut self, title: &str, artist: &str) {
         let song = song_text(title, artist, self.all.as_deref());
         if song != self.last_song {
-            unsafe { songs::set_song(&song.0, &song.1); }
+            self.last_song = song.clone();
+            self.show();
             log(&format!("link: song text -> {} / {}{}", song.0, song.1, if self.all.is_some() { " (all artists)" } else { "" }));
-            self.last_song = song;
+        }
+    }
+
+    /// The song on the wheel; with wheel_hints also the buttons, while the wheel is held open, and the volume (hints.rs).
+    fn show(&mut self) {
+        let mut text = self.last_song.clone();
+        if self.set.wheel_hints {
+            let volume = self.volume_up.as_ref().filter(|(at, _)| at.elapsed() < crate::hints::VOLUME_FOR).map(|(_, v)| v.as_str());
+            text.1 = crate::hints::line(&text.1, &crate::pad::hint().unwrap_or_default(), volume);
+        }
+        if text != self.shown {
+            unsafe { songs::set_song(&text.0, &text.1); }
+            self.shown = text;
         }
     }
 

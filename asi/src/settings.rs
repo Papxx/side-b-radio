@@ -25,6 +25,7 @@ pub struct Settings {
     pub continuous_playback: bool,
     pub controller_skip: bool,
     pub controller_volume: String,
+    pub wheel_hints: bool,
     pub world_radios: bool,
     pub live_settings: bool,
     at_start: [Option<String>; 4], // the values of AT_START as written
@@ -50,6 +51,7 @@ impl Settings {
             continuous_playback: on("continuous_playback", false),
             controller_skip: on("controller_skip", true),
             controller_volume: name("controller_volume"),
+            wheel_hints: on("wheel_hints", false),
             world_radios: on("world_radios", false),
             live_settings: on("live_settings", false),
             at_start: AT_START.map(|key| toml_value(toml, key)),
@@ -64,7 +66,7 @@ impl Settings {
         let mut names = Vec::new();
         if preset(&self.eq_preset).is_none() { names.push(("eq_preset", &self.eq_preset, PRESETS.map(|p| p.0).join(", "))); }
         if VolumeButtons::parse(&self.controller_volume).is_none() {
-            names.push(("controller_volume", &self.controller_volume, "off, lb_rb, y_a".into()));
+            names.push(("controller_volume", &self.controller_volume, "off, hold, up_down".into()));
         }
         names.iter().map(|(key, is, all)| format!("{key} = {is} does not exist and counts as off. There are: {all}")).collect()
     }
@@ -82,7 +84,7 @@ impl Settings {
         }
         for (key, was, is) in [("album_art", self.album_art, new.album_art), ("pause_on_start", self.pause_on_start, new.pause_on_start),
                                ("continuous_playback", self.continuous_playback, new.continuous_playback),
-                               ("controller_skip", self.controller_skip, new.controller_skip),
+                               ("controller_skip", self.controller_skip, new.controller_skip), ("wheel_hints", self.wheel_hints, new.wheel_hints),
                                ("world_radios", self.world_radios, new.world_radios), ("live_settings", self.live_settings, new.live_settings)] {
             if was != is { now.push(format!("{key} = {is}")); }
         }
@@ -98,9 +100,12 @@ pub fn station_db(volume: f32, boost: f32) -> f32 { volume.min(VOLUME_DB.1 as f3
 
 /// One press of the controller's volume buttons (dB).
 const PRESS_DB: f32 = 2.0;
+/// The lowest and the highest volume the presses reach.
+pub fn press_range(boost: f32) -> (f32, f32) { (VOLUME_DB.0 as f32, VOLUME_DB.1 as f32 - boost) }
 /// The station's volume (dB) after `presses` of them (louder positive), from the volume it really plays at now.
 pub fn pressed_db(volume: f32, boost: f32, presses: i32) -> f32 {
-    (station_db(volume, boost) + PRESS_DB * presses as f32).clamp(VOLUME_DB.0 as f32, VOLUME_DB.1 as f32 - boost)
+    let (min, max) = press_range(boost);
+    (station_db(volume, boost) + PRESS_DB * presses as f32).clamp(min, max)
 }
 
 /// vi_radio.toml's text, without the mark some editors put in front of UTF-8 (the first line would not be understood).
@@ -148,7 +153,7 @@ mod tests {
     fn defaults_are_the_originals() {
         let s = Settings::parse("");
         assert_eq!(s, Settings { volume_db: 0.0, eq_preset: "off".into(), bass_db: 0.0, treble_db: 0.0, album_art: false, pause_on_start: true, continuous_playback: false,
-                                 controller_skip: true, controller_volume: "off".into(), world_radios: false, live_settings: false, at_start: [const { None }; 4] });
+                                 controller_skip: true, controller_volume: "off".into(), wheel_hints: false, world_radios: false, live_settings: false, at_start: [const { None }; 4] });
         assert_eq!(Settings::parse("volume_db = loud\nbass_db = much\nalbum_art = maybe\n# live_settings = true"), s); // not understood: the default
     }
 
@@ -158,7 +163,7 @@ mod tests {
                                  controller_skip = false\nworld_radios = true\nlive_settings = true\nauto_update = ask");
         assert_eq!(s, Settings { volume_db: -3.5, eq_preset: "off".into(), bass_db: 4.0, treble_db: -2.5, album_art: true,
                                  pause_on_start: false, continuous_playback: true, controller_skip: false,
-                                 controller_volume: "off".into(), world_radios: true, live_settings: true, at_start: [None, None, Some("ask".into()), None] });
+                                 controller_volume: "off".into(), wheel_hints: false, world_radios: true, live_settings: true, at_start: [None, None, Some("ask".into()), None] });
     }
 
     #[test]
@@ -220,11 +225,12 @@ mod tests {
         for off in ["", "controller_volume = off", "controller_volume = false", "controller_volume ="] {
             assert_eq!(read(off), (VolumeButtons::Off, vec![]), "{off}");
         }
-        assert_eq!(read("controller_volume = LB_RB"), (VolumeButtons::LbRb, vec![]));
-        assert_eq!(read("controller_volume = \"y_a\""), (VolumeButtons::YA, vec![]));
-        assert_eq!(read("controller_volume = l1_r1"), (VolumeButtons::Off,
-                   vec!["controller_volume = l1_r1 does not exist and counts as off. There are: off, lb_rb, y_a".to_string()]));
-        assert_eq!(Settings::parse("").changes(&Settings::parse("controller_volume = y_a")).0, ["controller_volume = y_a"]);
+        assert_eq!(read("controller_volume = HOLD"), (VolumeButtons::Hold, vec![]));
+        assert_eq!(read("controller_volume = \"up_down\""), (VolumeButtons::UpDown, vec![]));
+        assert_eq!(read("controller_volume = lb_rb"), (VolumeButtons::Off,
+                   vec!["controller_volume = lb_rb does not exist and counts as off. There are: off, hold, up_down".to_string()]));
+        assert_eq!(Settings::parse("").changes(&Settings::parse("controller_volume = hold\nwheel_hints = true")).0,
+                   ["controller_volume = hold", "wheel_hints = true"]);
     }
 
     #[test]

@@ -3,9 +3,10 @@
 //! through XInput (as larp reads it), or, for those two, which are not XInput devices and which vodka reads over HID, from their HID
 //! reports (hidpad.rs). link.rs acts on a press only while the game plays our station. `controller_skip = false` in
 //! vi_radio.toml turns it off. The game sees the buttons too (with the wheel open X and B do nothing there).
-//! Volume, in the same way (`controller_volume`, off by default): RB makes the station louder and LB quieter (R1 and
-//! L1), or Y louder and A quieter (Triangle and Cross). Two choices, as only a try in the game shows what the game does
-//! with these buttons while the wheel is open.
+//! Volume, in the same way (`controller_volume`, off by default): `hold`: B held down makes the station louder and X
+//! quieter, and a short press skips as before, but once it is let go. Or `up_down`: the d-pad rolled from left to up-left
+//! or down-left. The other buttons are the wheel's own: LB and RB change the station, A turns the radio off, the right
+//! stick changes the list and its click the car's page (docs/images/screenshot-1.png, and a try in the game, 2026-12-26).
 
 use crate::log;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -20,12 +21,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 
 // XINPUT_GAMEPAD wButtons (hidpad.rs reports a DualSense or DualShock 4 in the same layout)
 pub(crate) const DPAD_LEFT: u16 = 0x0004;
-pub(crate) const LB: u16 = 0x0100;
-pub(crate) const RB: u16 = 0x0200;
-pub(crate) const A: u16 = 0x1000;
+pub(crate) const DPAD_UP: u16 = 0x0001;
+pub(crate) const DPAD_DOWN: u16 = 0x0002;
 pub(crate) const B: u16 = 0x2000;
 pub(crate) const X: u16 = 0x4000;
-pub(crate) const Y: u16 = 0x8000;
 /// A press waits this long for link.rs (a busy tick can take a moment); older ones are dropped, never acted on late.
 const FRESH: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
@@ -35,16 +34,20 @@ const SCAN: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Skip { Next, Previous }
 
-/// The two buttons that change the station's volume, louder first: RB and LB, or Y and A.
+/// `hold`: B or X is held once it is down this long; from then on it is a volume step every REPEAT.
+const HOLD: Duration = Duration::from_millis(400);
+const REPEAT: Duration = Duration::from_millis(300);
+
+/// What changes the station's volume: B and X held down, or the d-pad's up and down with left (louder first).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum VolumeButtons { Off, LbRb, YA }
+pub enum VolumeButtons { Off, Hold, UpDown }
 impl VolumeButtons {
     /// The setting's value (lowercase, without spaces), also in quotes; None = not one of them.
     pub fn parse(v: &str) -> Option<VolumeButtons> {
         match ['"', '\''].iter().find_map(|&q| v.strip_prefix(q)?.strip_suffix(q)).unwrap_or(v) {
             "off" | "false" => Some(VolumeButtons::Off),
-            "lb_rb" | "true" => Some(VolumeButtons::LbRb),
-            "y_a" => Some(VolumeButtons::YA),
+            "hold" | "true" => Some(VolumeButtons::Hold),
+            "up_down" => Some(VolumeButtons::UpDown),
             _ => None,
         }
     }
@@ -71,7 +74,7 @@ fn steps() -> std::sync::MutexGuard<'static, Vec<(Instant, i32)>> { STEPS.lock()
 fn packed(skip: bool, volume: VolumeButtons) -> u8 { u8::from(skip) | (volume as u8) << 1 }
 fn config() -> (bool, VolumeButtons) {
     let c = CONFIG.load(Ordering::SeqCst);
-    (c & 1 != 0, match c >> 1 { 0 => VolumeButtons::Off, 1 => VolumeButtons::LbRb, _ => VolumeButtons::YA })
+    (c & 1 != 0, match c >> 1 { 0 => VolumeButtons::Off, 1 => VolumeButtons::Hold, _ => VolumeButtons::UpDown })
 }
 
 /// The presses waiting for link.rs, oldest first, with when each was made; each is handed out once.
@@ -171,32 +174,81 @@ fn skips(last: u16, now: u16) -> impl Iterator<Item = Skip> {
 /// The volume step a controller's new reading asks for, by the same rule: 1 = louder, -1 = quieter, 0 = none (or both).
 fn volume_step(buttons: VolumeButtons, last: u16, now: u16) -> i32 {
     let (up, down) = match buttons {
-        VolumeButtons::Off => return 0,
-        VolumeButtons::LbRb => (RB, LB),
-        VolumeButtons::YA => (Y, A),
+        VolumeButtons::Off | VolumeButtons::Hold => return 0, // Hold: see Press
+        VolumeButtons::UpDown => (DPAD_UP, DPAD_DOWN),
     };
     let pressed = |bit: u16| i32::from(now & DPAD_LEFT != 0 && now & !last & bit != 0);
     pressed(up) - pressed(down)
 }
 
-/// Queues the skips and volume steps a new reading asks for (only while the game window is in front).
-fn note(last: u16, now: u16, front: bool) {
-    if !front { return; }
-    note_volume(last, now);
-    let new: Vec<Skip> = skips(last, now).collect();
-    if new.is_empty() { return; }
+/// What a button that is pressed short or held asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Did { Nothing, Tap, Step }
+
+/// One button in `hold`: since when it is down, and how many steps that has made.
+#[derive(Clone, Copy, Default, Debug)]
+struct Press { since: Option<Instant>, steps: u32 }
+impl Press {
+    /// A reading at `at`: `down` = the button is down with d-pad left, `new` = pressed since the last reading.
+    fn look(&mut self, down: bool, new: bool, at: Instant) -> Did {
+        if new { *self = Press { since: Some(at), steps: 0 }; return Did::Nothing; }
+        let Some(since) = self.since else { return Did::Nothing };
+        let due = at.saturating_duration_since(since).checked_sub(HOLD).map_or(0, |t| 1 + (t.as_millis() / REPEAT.as_millis()) as u32);
+        if !down {
+            self.since = None;
+            return if due == 0 { Did::Tap } else { Did::Nothing };
+        }
+        if due <= self.steps { return Did::Nothing; }
+        self.steps = due; // more than one due (a late reading): the missed ones are not made up for
+        Did::Step
+    }
+}
+/// B's and X's, for one controller.
+type Presses = [Press; 2];
+
+/// Queues the skips and volume steps a reading asks for (only while the game window is in front). `last`: the reading
+/// before it, `held`: this controller's B and X in `hold`.
+fn note(last: u16, now: u16, front: bool, held: &mut Presses, at: Instant) {
+    if !front { *held = Presses::default(); return; }
+    let volume = config().1;
+    if volume != VolumeButtons::Hold {
+        *held = Presses::default();
+        queue_step(volume_step(volume, last, now));
+        for s in skips(last, now) { queue_skip(s); }
+        return;
+    }
+    let left = now & DPAD_LEFT != 0;
+    for (p, (bit, skip, step)) in held.iter_mut().zip([(B, Skip::Next, 1), (X, Skip::Previous, -1)]) {
+        match p.look(left && now & bit != 0, left && now & !last & bit != 0, at) {
+            Did::Tap => queue_skip(skip),
+            Did::Step => queue_step(step),
+            Did::Nothing => {}
+        }
+    }
+}
+
+fn queue_skip(s: Skip) {
     let mut p = presses();
     if !config().0 { return; } // asked under the lock, see configure()
     p.retain(|(t, _)| t.elapsed() < FRESH); // none taken (the link thread gone): no pile-up
-    p.extend(new.into_iter().map(|s| (Instant::now(), s)));
+    p.push((Instant::now(), s));
 }
 
-fn note_volume(last: u16, now: u16) {
-    let mut s = steps();
-    let step = volume_step(config().1, last, now); // asked under the lock, see configure()
+fn queue_step(step: i32) {
     if step == 0 { return; }
+    let mut s = steps();
+    if config().1 == VolumeButtons::Off { return; } // asked under the lock, see configure()
     s.retain(|(t, _)| fresh(*t)); // no pile-up, as above
     s.push((Instant::now(), step));
+}
+
+/// The wheel is held open with a controller (bit 0), a DualSense or DualShock 4 read over HID (bit 1): for the wheel's hint.
+static WHEEL: AtomicU8 = AtomicU8::new(0);
+/// What the buttons do, while the wheel is held open with the controller.
+pub fn hint() -> Option<String> {
+    let w = WHEEL.load(Ordering::Relaxed);
+    let (skip, volume) = config();
+    (w & 1 != 0).then(|| crate::hints::buttons(skip, volume, w & 2 != 0))
 }
 
 /// The log lines that say which buttons do what: an XInput controller's (if there is XInput), then the HID pads'.
@@ -204,8 +256,8 @@ fn active(skip: bool, volume: VolumeButtons, xinput: bool) -> Vec<String> {
     let skips = skip.then_some(("B = next song, X = previous", "Circle = next song, Square = previous"));
     let volume = match volume {
         VolumeButtons::Off => None,
-        VolumeButtons::LbRb => Some(("RB = louder, LB = quieter", "R1 = louder, L1 = quieter")),
-        VolumeButtons::YA => Some(("Y = louder, A = quieter", "Triangle = louder, Cross = quieter")),
+        VolumeButtons::Hold => Some(("B held down = louder, X held down = quieter", "Circle held down = louder, Square held down = quieter")),
+        VolumeButtons::UpDown => Some(("up as well = louder, down as well = quieter", "up as well = louder, down as well = quieter")),
     };
     let (xbox, sony): (Vec<_>, Vec<_>) = skips.into_iter().chain(volume).unzip();
     if xbox.is_empty() { return Vec::new(); }
@@ -220,6 +272,7 @@ fn run() {
     let mut told = config();
     for l in active(told.0, told.1, xi.is_some()) { log(&l); }
     let mut last = [0u16; 4];
+    let mut held = [Presses::default(); 5]; // hold: each XInput controller's B and X, then the HID pad's
     let mut connected = [false; 4];
     // a DualSense or DualShock 4 is not an XInput device and vodka reads it over HID (hidpad.rs); read here only
     // while no XInput pad is connected, or a pad seen both ways would skip twice for one press
@@ -233,6 +286,7 @@ fn run() {
         let conf = config();
         if conf != told {
             told = conf;
+            held = Default::default();
             let lines = active(told.0, told.1, xi.is_some());
             if !lines.is_empty() { log("pad: the buttons were changed, now:"); } // none: about to be stopped
             for l in lines { log(&l); }
@@ -252,9 +306,10 @@ fn run() {
                     // the first reading is the baseline: buttons already down then (held through a reconnect, or at
                     // start) are not new presses
                     last[i] = now;
+                    held[i] = Presses::default();
                     continue;
                 }
-                note(last[i], now, front);
+                note(last[i], now, front, &mut held[i], Instant::now());
                 last[i] = now;
             }
         }
@@ -263,7 +318,7 @@ fn run() {
         } else {
             if hid.is_none() && scan {
                 match crate::hidpad::Hid::open() {
-                    Ok(Some(h)) => { hid = Some(h); hid_last = None; hid_err.clear(); }
+                    Ok(Some(h)) => { hid = Some(h); hid_last = None; held[4] = Presses::default(); hid_err.clear(); }
                     Ok(None) => hid_err.clear(),
                     Err(e) => if e != hid_err { log(&format!("pad: controller found but not readable: {e}")); hid_err = e; },
                 }
@@ -271,16 +326,21 @@ fn run() {
             if let Some(h) = hid.as_mut() {
                 match h.poll() {
                     Ok(Some(now)) => {
-                        if let Some(prev) = hid_last { note(prev, now, front); }
+                        if let Some(prev) = hid_last { note(prev, now, front, &mut held[4], Instant::now()); }
                         hid_last = Some(now);
                     }
-                    Ok(None) => {}
+                    // no news: a button held down goes on being held
+                    Ok(None) => if let Some(prev) = hid_last { note(prev, prev, front, &mut held[4], Instant::now()); },
                     Err(()) => { log(&format!("pad: the {} is gone", h.name())); hid = None; }
                 }
             }
         }
+        let sony = hid.is_some();
+        let left = if sony { hid_last.unwrap_or(0) } else { last.iter().fold(0, |a, b| a | b) } & DPAD_LEFT != 0;
+        WHEEL.store(u8::from(front && left) | u8::from(sony) << 1, Ordering::Relaxed);
         std::thread::sleep(POLL);
     }
+    WHEEL.store(0, Ordering::Relaxed);
     drop(hid); // cancels its pending read and closes the device before the DLL can be unloaded
     if let Some((module, _)) = xi { unsafe { FreeLibrary(module); } }
 }
@@ -288,7 +348,7 @@ fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::VolumeButtons::{LbRb, Off, YA};
+    use super::VolumeButtons::{Hold, Off, UpDown};
     use std::sync::atomic::AtomicU32;
 
     #[test]
@@ -304,35 +364,54 @@ mod tests {
     }
 
     #[test]
-    fn volume_buttons_count_only_with_dpad_left_held() {
-        for (buttons, up, down) in [(LbRb, RB, LB), (YA, Y, A)] {
-            let v = |last, now| volume_step(buttons, last, now);
-            assert_eq!(v(0, up), 0);                                         // alone: the game's
-            assert_eq!(v(0, down), 0);
-            assert_eq!(v(DPAD_LEFT, DPAD_LEFT | up), 1);
-            assert_eq!(v(DPAD_LEFT, DPAD_LEFT | down), -1);
-            assert_eq!(v(0, DPAD_LEFT | up), 1);                             // both in the same poll
-            assert_eq!(v(DPAD_LEFT | up, DPAD_LEFT | up), 0);                // held: once, not every poll
-            assert_eq!(v(DPAD_LEFT | up, DPAD_LEFT), 0);                     // let go
-            assert_eq!(v(up, DPAD_LEFT | up), 0);                            // the button first, then the wheel
-            assert_eq!(v(DPAD_LEFT, DPAD_LEFT | up | down), 0);              // both at once cancel out
-            assert_eq!(v(DPAD_LEFT | up, DPAD_LEFT | up | down), -1);        // the other one while the first is held
-            assert_eq!(v(DPAD_LEFT, DPAD_LEFT | B | X), 0);                  // the skip's
-            let others = (LB | RB | Y | A) & !(up | down);
-            assert_eq!(v(DPAD_LEFT, DPAD_LEFT | others), 0);                 // the other choice's
-            assert_eq!(volume_step(Off, DPAD_LEFT, DPAD_LEFT | up), 0);
-            assert_eq!(volume_step(Off, DPAD_LEFT, DPAD_LEFT | down), 0);
-        }
+    fn up_and_down_change_the_volume_only_with_left_held() {
+        let v = |last, now| volume_step(UpDown, last, now);
+        let (up, down) = (DPAD_LEFT | DPAD_UP, DPAD_LEFT | DPAD_DOWN);
+        assert_eq!((v(0, DPAD_UP), v(0, DPAD_DOWN)), (0, 0));                // alone: the game's
+        assert_eq!((v(DPAD_LEFT, up), v(DPAD_LEFT, down)), (1, -1));
+        assert_eq!((v(up, up), v(up, DPAD_LEFT)), (0, 0));                   // once, not every poll
+        assert_eq!(v(DPAD_UP, up), 0);                                       // up first, then left
+        assert_eq!(v(up, down), -1);
+        assert_eq!(v(DPAD_LEFT, DPAD_LEFT | B | X), 0);                      // the skip's
+        for off in [Off, Hold] { assert_eq!(volume_step(off, DPAD_LEFT, up), 0); }
+    }
+
+    /// Readings of B or X in `hold`, `ms` after the first: what each asks for.
+    fn looks(readings: &[(u64, bool)]) -> Vec<Did> {
+        let (mut p, t, mut was) = (Press::default(), Instant::now(), false);
+        readings.iter().map(|&(ms, down)| {
+            let new = down && !was;
+            was = down;
+            p.look(down, new, t + Duration::from_millis(ms))
+        }).collect()
+    }
+
+    #[test]
+    fn a_short_press_is_a_tap_once_let_go() {
+        use Did::*;
+        assert_eq!(looks(&[(0, true), (10, true), (390, true), (395, false), (405, false)]), [Nothing, Nothing, Nothing, Tap, Nothing]);
+        assert_eq!(looks(&[(0, true), (10, false), (20, true), (30, false)]), [Nothing, Tap, Nothing, Tap]);
+        assert_eq!(looks(&[(0, false), (10, false)]), [Nothing, Nothing]);
+    }
+
+    #[test]
+    fn a_held_button_steps_and_is_no_tap() {
+        use Did::*;
+        assert_eq!(looks(&[(0, true), (399, true), (400, true), (410, true), (699, true), (700, true), (1000, true), (1010, false)]),
+                   [Nothing, Nothing, Step, Nothing, Nothing, Step, Step, Nothing]);
+        // a reading that comes late: one step, not the ones missed; and let go past the limit unseen: neither
+        assert_eq!(looks(&[(0, true), (2000, true), (2010, true), (2200, true)]), [Nothing, Step, Nothing, Step]);
+        assert_eq!(looks(&[(0, true), (500, false)]), [Nothing, Nothing]);
     }
 
     #[test]
     fn reads_the_volume_setting() {
-        for (v, want) in [("off", Off), ("false", Off), ("lb_rb", LbRb), ("true", LbRb), ("y_a", YA)] {
+        for (v, want) in [("off", Off), ("false", Off), ("hold", Hold), ("true", Hold), ("up_down", UpDown)] {
             assert_eq!(VolumeButtons::parse(v), Some(want), "{v}");
             assert_eq!(VolumeButtons::parse(&format!("\"{v}\"")), Some(want), "{v}");
             assert_eq!(VolumeButtons::parse(&format!("'{v}'")), Some(want), "{v}");
         }
-        for v in ["", "on", "rb_lb", "lb", "\"", "'", "\"\"", "\"y_a", "y_a'", "'y_a\"", "\"\"y_a\"\"", "1"] {
+        for v in ["", "on", "lb_rb", "y_a", "\"", "'", "\"\"", "\"hold", "hold'", "'hold\"", "\"\"hold\"\"", "1"] {
             assert_eq!(VolumeButtons::parse(v), None, "{v}");
         }
     }
@@ -342,14 +421,14 @@ mod tests {
         // the skip alone: the lines of before there was a volume setting
         assert_eq!(active(true, Off, true), ["pad: hold d-pad left (radio wheel) and press B = next song, X = previous",
             "pad: a DualSense or DualShock 4: hold d-pad left and press Circle = next song, Square = previous"]);
-        assert_eq!(active(true, LbRb, true), [
-            "pad: hold d-pad left (radio wheel) and press B = next song, X = previous, RB = louder, LB = quieter",
+        assert_eq!(active(true, Hold, true), [
+            "pad: hold d-pad left (radio wheel) and press B = next song, X = previous, B held down = louder, X held down = quieter",
             "pad: a DualSense or DualShock 4: hold d-pad left and press Circle = next song, Square = previous, \
-             R1 = louder, L1 = quieter"]);
+             Circle held down = louder, Square held down = quieter"]);
         // no XInput: only the pads read over HID
-        assert_eq!(active(false, YA, false), [
-            "pad: a DualSense or DualShock 4: hold d-pad left and press Triangle = louder, Cross = quieter"]);
-        assert_eq!(active(false, YA, true)[0], "pad: hold d-pad left (radio wheel) and press Y = louder, A = quieter");
+        assert_eq!(active(false, UpDown, false), [
+            "pad: a DualSense or DualShock 4: hold d-pad left and press up as well = louder, down as well = quieter"]);
+        assert_eq!(active(false, UpDown, true)[0], "pad: hold d-pad left (radio wheel) and press up as well = louder, down as well = quieter");
         assert!(active(false, Off, true).is_empty());
     }
 
@@ -367,24 +446,28 @@ mod tests {
     fn set(skip: bool, volume: VolumeButtons) { CONFIG.store(packed(skip, volume), Ordering::SeqCst); }
     fn kinds() -> Vec<Skip> { take().into_iter().map(|(_, s)| s).collect() }
 
+    /// note() as run() calls it, for a controller whose B and X are not held.
+    fn note(last: u16, now: u16, front: bool) { super::note(last, now, front, &mut Presses::default(), Instant::now()); }
+
     #[test]
     fn volume_presses_are_counted_and_handed_out_once() {
         let _g = statics();
-        set(false, LbRb);
+        set(false, UpDown);
+        let (up, down) = (DPAD_LEFT | DPAD_UP, DPAD_LEFT | DPAD_DOWN);
         assert!(!pending());
-        for _ in 0..3 { note(DPAD_LEFT, DPAD_LEFT | RB, true); note(DPAD_LEFT | RB, DPAD_LEFT, true); }
-        note(DPAD_LEFT, DPAD_LEFT | LB, true);
+        for _ in 0..3 { note(DPAD_LEFT, up, true); note(up, DPAD_LEFT, true); }
+        note(DPAD_LEFT, down, true);
         assert!(pending());
         assert_eq!(take_volume_steps(), 2);
         assert!(!pending());
         assert_eq!(take_volume_steps(), 0);
-        note(DPAD_LEFT, DPAD_LEFT | RB, false); // another window is in front
+        note(DPAD_LEFT, up, false); // another window is in front
         assert!(!pending());
         assert_eq!(take_volume_steps(), 0);
         // one nobody asked for in time is dropped, and does not take a fresh one with it
         steps().push((Instant::now().checked_sub(FRESH).unwrap(), 1));
         assert!(!pending());
-        note(DPAD_LEFT, DPAD_LEFT | LB, true);
+        note(DPAD_LEFT, down, true);
         assert_eq!(steps().len(), 1); // no pile-up
         steps().insert(0, (Instant::now().checked_sub(FRESH).unwrap(), 1));
         assert_eq!(take_volume_steps(), -1);
@@ -393,26 +476,55 @@ mod tests {
     #[test]
     fn only_what_is_on_is_queued() {
         let _g = statics();
-        let all = DPAD_LEFT | B | RB | Y;
-        set(true, Off);
-        note(DPAD_LEFT, all, true);
-        assert_eq!((kinds(), take_volume_steps()), (vec![Skip::Next], 0));
-        set(false, YA);
-        note(DPAD_LEFT, all, true);
-        assert_eq!((kinds(), take_volume_steps()), (vec![], 1));
-        set(true, LbRb);
-        note(DPAD_LEFT, all, true);
-        assert_eq!((kinds(), take_volume_steps()), (vec![Skip::Next], 1));
-        set(false, Off);
-        note(DPAD_LEFT, all, true);
-        assert_eq!((kinds(), take_volume_steps()), (vec![], 0));
+        let all = DPAD_LEFT | B | DPAD_UP;
+        for (skip, volume, want) in [(true, Off, (vec![Skip::Next], 0)), (false, UpDown, (vec![], 1)), (true, UpDown, (vec![Skip::Next], 1)),
+                                     (false, Off, (vec![], 0)), (true, Hold, (vec![], 0))] {
+            set(skip, volume);
+            note(DPAD_LEFT, all, true);
+            assert_eq!((kinds(), take_volume_steps()), want, "{skip} {volume:?}");
+        }
+    }
+
+    #[test]
+    fn in_hold_a_tap_skips_and_a_held_button_changes_the_volume() {
+        let _g = statics();
+        let t = Instant::now();
+        let mut held = Presses::default();
+        let mut last = DPAD_LEFT;
+        let mut at = |ms: u64, now: u16, front: bool| {
+            super::note(last, now, front, &mut held, t + Duration::from_millis(ms));
+            last = now;
+            (kinds(), take_volume_steps())
+        };
+        let (b, x) = (DPAD_LEFT | B, DPAD_LEFT | X);
+        set(true, Hold);
+        assert_eq!(at(0, b, true), (vec![], 0));
+        assert_eq!(at(100, DPAD_LEFT, true), (vec![Skip::Next], 0));
+        assert_eq!(at(200, x, true), (vec![], 0));
+        assert_eq!(at(300, 0, true), (vec![Skip::Previous], 0));         // both let go at once
+        assert_eq!(at(1000, x, true), (vec![], 0));
+        assert_eq!(at(1400, x, true), (vec![], -1));
+        assert_eq!(at(1700, x, true), (vec![], -1));
+        assert_eq!(at(1710, DPAD_LEFT, true), (vec![], 0));              // no skip after it
+        assert_eq!(at(3000, B, true), (vec![], 0));                      // without d-pad left: the game's
+        assert_eq!(at(3500, b, true), (vec![], 0));                      // left only comes later: not a press
+        assert_eq!(at(4500, DPAD_LEFT, true), (vec![], 0));
+        assert_eq!(at(5000, b, true), (vec![], 0));
+        assert_eq!(at(5010, b, false), (vec![], 0));                     // another window came to the front: forgotten
+        assert_eq!(at(6000, b, true), (vec![], 0));
+        assert_eq!(at(6010, DPAD_LEFT, true), (vec![], 0));
+        set(false, Hold);                                                // no skipping: a tap does nothing
+        assert_eq!(at(7000, b, true), (vec![], 0));
+        assert_eq!(at(7100, DPAD_LEFT, true), (vec![], 0));
+        assert_eq!(at(8000, b, true), (vec![], 0));
+        assert_eq!(at(8400, b, true), (vec![], 1));
     }
 
     #[test]
     fn a_change_while_the_buttons_are_held_is_no_press() {
         let _g = statics();
-        let held = DPAD_LEFT | RB | Y | B;
-        for (skip, volume) in [(true, Off), (true, LbRb), (false, YA), (true, YA), (false, LbRb)] {
+        let held = DPAD_LEFT | DPAD_UP | B;
+        for (skip, volume) in [(true, Off), (true, UpDown), (false, Hold), (true, Hold), (false, UpDown)] {
             set(skip, volume);
             note(held, held, true);
             assert!(!pending(), "{skip} {volume:?}");
@@ -420,6 +532,17 @@ mod tests {
         note(held, DPAD_LEFT, true);
         note(DPAD_LEFT, held, true); // let go and pressed again: now it is one
         assert_eq!(take_volume_steps(), 1);
+    }
+
+    #[test]
+    fn the_hint_shows_while_the_wheel_is_held_open() {
+        let _g = statics();
+        set(true, Hold);
+        for (wheel, want) in [(0, None), (2, None), (1, Some("X/B: Song, hold: Volume")), (3, Some("Square/Circle: Song, hold: Volume"))] {
+            WHEEL.store(wheel, Ordering::Relaxed);
+            assert_eq!(hint().as_deref(), want);
+        }
+        WHEEL.store(0, Ordering::Relaxed);
     }
 
     // stands in for the real thread (run), which would look for controllers
@@ -451,33 +574,33 @@ mod tests {
         assert_eq!(config(), (true, Off));
         let id = || THREAD.lock().unwrap().as_ref().map(|h| h.thread().id());
         let first = id();
-        for (skip, volume) in [(true, Off), (true, LbRb), (true, LbRb), (false, YA)] {
+        for (skip, volume) in [(true, Off), (true, Hold), (true, Hold), (false, UpDown)] {
             conf(skip, volume);
             assert_eq!(config(), (skip, volume));
             assert_eq!((id(), alive()), (first, 1)); // the same thread goes on
         }
         // turned off: what still waits for it is dropped, the rest is not
-        conf(true, YA);
-        note(DPAD_LEFT, DPAD_LEFT | B | Y, true);
-        conf(true, YA);
+        conf(true, UpDown);
+        note(DPAD_LEFT, DPAD_LEFT | B | DPAD_UP, true);
+        conf(true, UpDown);
         assert_eq!((presses().len(), steps().len()), (1, 1)); // unchanged: nothing is lost
-        conf(false, YA);
+        conf(false, UpDown);
         assert_eq!((presses().len(), steps().len()), (0, 1));
         conf(false, Off);
         assert!(!pending());
         assert_eq!(alive(), 0);
         conf(false, Off);
-        conf(false, LbRb); // and on again
+        conf(false, Hold); // and on again
         wait_started(2);
         // a thread that ended by itself (a panic) makes way for a new one
         STOP.store(true, Ordering::SeqCst);
         while !THREAD.lock().unwrap().as_ref().unwrap().is_finished() { std::thread::sleep(Duration::from_millis(1)); }
-        conf(false, LbRb);
+        conf(false, Hold);
         wait_started(3);
         // an unload: stopped, and nothing starts again
         quit.store(true, Ordering::SeqCst);
         assert!(stop());
-        for (skip, volume) in [(false, LbRb), (true, YA), (false, Off), (true, Off)] {
+        for (skip, volume) in [(false, Hold), (true, UpDown), (false, Off), (true, Off)] {
             conf(skip, volume);
             assert!(THREAD.lock().unwrap().is_none());
         }
@@ -507,7 +630,7 @@ mod tests {
             static QUIT: AtomicBool = AtomicBool::new(false);
             QUIT.store(false, Ordering::SeqCst);
             let link = std::thread::spawn(|| for k in 0..20 {
-                configure_with(k % 3 != 2, if k % 2 == 0 { Off } else { YA }, &QUIT, stand_in);
+                configure_with(k % 3 != 2, if k % 2 == 0 { Off } else { UpDown }, &QUIT, stand_in);
             });
             std::thread::sleep(Duration::from_micros(i * 10));
             QUIT.store(true, Ordering::SeqCst); // as vi_link_stop: QUIT, stop, the link thread gone, stop again
@@ -517,7 +640,7 @@ mod tests {
             assert!(stop());
             assert!(t0.elapsed() < Duration::from_secs(4), "a thread was not told to stop");
             assert_eq!(ALIVE.load(Ordering::SeqCst), 0);
-            configure_with(true, LbRb, &QUIT, stand_in);
+            configure_with(true, Hold, &QUIT, stand_in);
             assert!(THREAD.lock().unwrap().is_none());
         }
         assert!(STARTED.load(Ordering::SeqCst) > 0);

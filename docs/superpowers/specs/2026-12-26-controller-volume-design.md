@@ -1,5 +1,7 @@
 # Idee 2: Lautstärke per Controller
 
+> Die Tasten unten sind überholt: LB/RB und A gehören im Rad dem Spiel. Neu: `2026-12-26-wheel-hints-design.md`.
+
 **Ziel:** Die Station im Spiel lauter und leiser stellen, ohne das Spiel zu verlassen.
 
 **Bedienung:** Steuerkreuz links halten (Radio-Rad), dann drücken. Eine Stufe sind 2 dB.

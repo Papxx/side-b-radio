@@ -28,6 +28,7 @@ pub mod songs;
 pub mod silence;
 pub mod link;
 mod settings;
+mod hints;
 pub mod artists;
 pub mod dance;
 pub mod beat;

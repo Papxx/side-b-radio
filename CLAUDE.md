@@ -71,6 +71,7 @@ cargo test --release --locked
 | `beat.rs`, `dance.rs` | Nimmt den Spotify-Ton auf, misst das Tempo, steuert das Tanzen im Auto |
 | `loud.rs`, `files.rs` | Lautstärke lokaler Dateien messen und angleichen |
 | `pad.rs`, `hidpad.rs` | Controller-Tasten (Xbox über XInput; DualSense und DualShock 4 direkt) |
+| `hints.rs` | Text im Radio-Rad: was die Tasten tun und die geänderte Lautstärke (`wheel_hints`) |
 | `close.rs` | Spielfenster wird geschlossen: Spotify bekommt vorher seine Lautstärke zurück |
 | `update.rs` | Updates von GitHub, nur aus `Papxx/side-b-radio`, standardmäßig aus |
 | `diag.rs` | Schreibt nur Diagnosewerte ins Log |
@@ -125,6 +126,8 @@ Den Knopf „Sync fork“ auf GitHub nicht mit „Discard commits“ benutzen: D
 
 - Nur bei geschlossenem Spiel Dateien tauschen, und nur nach Zustimmung.
 - Das Original vorher **außerhalb** von `mods` sichern. Nie zwei Versionen in Ordnern, aus denen das Spiel lädt.
+- Im offenen Radio-Rad gehören dem Spiel: LB/RB (Sender wechseln), A (Radio aus), rechter Stick und sein Klick. Frei sind
+  B und X (`docs/images/screenshot-1.png`).
 - Danach `vi_radio.log` lesen (neben der `.asi`). Es wird nur angehängt, auch über einen
   Wechsel vom Original hinweg: Es zählt der letzte Spielstart, und der muss mit `Side B Radio <Version>` beginnen.
 

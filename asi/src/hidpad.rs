@@ -1,18 +1,16 @@
-//! A DualSense (or Edge) or DualShock 4 read straight from its HID device, for the controller (pad.rs). Vodka reads
+//! A DualSense (or Edge) or DualShock 4 read straight from its HID device, for the controller skip (pad.rs). Vodka reads
 //! these pads itself over HID and never lists them through XInput (a DualSense is not an XInput device), so XInput
 //! sees no controller there and the skip never fired. The device is opened a second time here, read-only and shared
 //! (vodka opens it read/write, shared, and every open handle has its own queue of input reports, so this takes no
-//! report away from the game), and each input report is reduced to the seven buttons pad.rs can use, D-pad left,
-//! Circle and Square (skip), R1, L1, Triangle and Cross (volume), in XInput's button layout, so pad.rs treats them like
-//! any pad's.
+//! report away from the game), and each input report is reduced to the three buttons the skip uses, D-pad left,
+//! Circle and Square, in XInput's button layout, so pad.rs treats them like any pad's. The D-pad's up and down come along
+//! with it (`controller_volume = up_down`).
 //! Report layout (Linux hid-playstation's dualsense_input_report; vodka's parser agrees): the first button byte holds
 //! the D-pad hat in its low nibble (0 up, clockwise, 8 centred) and Square 0x10, Cross 0x20, Circle 0x40, Triangle
 //! 0x80. It sits at byte 8 of the USB report 0x01 (64 bytes) and at byte 9 of the Bluetooth report 0x31 (78 bytes), at
-//! byte 5 of the short Bluetooth 0x01 a pad sends until it is asked for full reports. The byte right after it holds L1
-//! 0x01 and R1 0x02 (hid-playstation's DS_BUTTONS1_L1 and _R1, the same for a DualShock 4). The unit tests are built
-//! from that documented layout; checking it against a real pad is what the ignored live_dualsense test is for (it opens
-//! the pad and prints what the seven buttons do), and the Bluetooth layouts have not been tried on a pad at all. L1, R1,
-//! Cross and Triangle come from the documented layout only: they have not been tried on a real pad of either kind.
+//! byte 5 of the short Bluetooth 0x01 a pad sends until it is asked for full reports. The unit tests are built from that
+//! documented layout; checking it against a real pad is what the ignored live_dualsense test is for (it opens the
+//! pad and prints what the three buttons do), and the Bluetooth layouts have not been tried on a pad at all.
 //! A DualShock 4 has the same button byte at other places (Linux hid-playstation's dualshock4_input_report_*): byte 5
 //! of the USB report 0x01 (64 bytes) and of the short Bluetooth 0x01 (10 bytes), byte 7 of the full Bluetooth report
 //! 0x11 (78 bytes), which it sends once something (the game's runtime, Steam) has asked for it; byte 1 of
@@ -20,7 +18,7 @@
 //! skipped. Tried in-game on a real pad over Bluetooth and USB; `live_dualsense` works for it too. Sony's USB wireless
 //! adaptor (0ba0) is left out: it is listed and sends reports with no pad paired, and would hide a pad in use.
 use crate::log;
-use crate::pad::{A, B, DPAD_LEFT, LB, RB, X, Y};
+use crate::pad::{B, DPAD_DOWN, DPAD_LEFT, DPAD_UP, X};
 use std::mem::ManuallyDrop;
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{HidD_FreePreparsedData, HidD_GetPreparsedData, HidP_GetCaps, HIDP_CAPS};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, GENERIC_READ, HANDLE,
@@ -57,9 +55,8 @@ fn classify(path: &str) -> Option<(Model, bool)> {
     Some((model, bluetooth))
 }
 
-/// The buttons pad.rs can use of one input report, in XInput's layout; None for a report of another kind, or one cut
-/// short or without pad data (read as buttons, it would look like everything was let go, and a held press would count
-/// twice).
+/// D-pad left, Circle and Square of one input report, in XInput's layout; None for a report of another kind, or one
+/// without pad data (read as buttons, it would look like everything was let go, and a held press would count twice).
 fn buttons(model: Model, bluetooth: bool, report: &[u8]) -> Option<u16> {
     let at = match (model, *report.first()?, bluetooth) {
         (Model::DualSense, 0x01, false) => 8,
@@ -69,15 +66,13 @@ fn buttons(model: Model, bluetooth: bool, report: &[u8]) -> Option<u16> {
         (_, 0x01, true) => 5, // the short Bluetooth report is the same on both
         _ => return None,
     };
-    let (b, b1) = (*report.get(at)?, *report.get(at + 1)?);
+    let b = *report.get(at)?;
     let mut x = 0u16;
     if matches!(b & 0x0f, 5..=7) { x |= DPAD_LEFT; } // left, with either diagonal (as XInput sets it)
+    if matches!(b & 0x0f, 0 | 1 | 7) { x |= DPAD_UP; }
+    if matches!(b & 0x0f, 3..=5) { x |= DPAD_DOWN; }
     if b & 0x40 != 0 { x |= B; }                     // Circle
     if b & 0x10 != 0 { x |= X; }                     // Square
-    if b & 0x20 != 0 { x |= A; }                     // Cross
-    if b & 0x80 != 0 { x |= Y; }                     // Triangle
-    if b1 & 0x01 != 0 { x |= LB; }                   // L1
-    if b1 & 0x02 != 0 { x |= RB; }                   // R1
     Some(x)
 }
 
@@ -239,26 +234,17 @@ mod tests {
     }
 
     fn usb(b8: u8) -> Vec<u8> { let mut r = vec![0u8; 64]; r[0] = 0x01; r[8] = b8; r }
-    fn usb2(b8: u8, b9: u8) -> Vec<u8> { let mut r = usb(b8); r[9] = b9; r }
 
     #[test]
-    fn reads_the_buttons_from_a_usb_report() {
+    fn reads_the_three_buttons_from_a_usb_report() {
         assert_eq!(buttons(DualSense, false, &usb(0x08)), Some(0));                       // hat centred, nothing pressed
         assert_eq!(buttons(DualSense, false, &usb(0x06)), Some(DPAD_LEFT));               // left
-        assert_eq!(buttons(DualSense, false, &usb(0x05)), Some(DPAD_LEFT));               // down-left
-        assert_eq!(buttons(DualSense, false, &usb(0x07)), Some(DPAD_LEFT));               // up-left
+        assert_eq!(buttons(DualSense, false, &usb(0x05)), Some(DPAD_LEFT | DPAD_DOWN));   // down-left
+        assert_eq!(buttons(DualSense, false, &usb(0x07)), Some(DPAD_LEFT | DPAD_UP));     // up-left
         assert_eq!(buttons(DualSense, false, &usb(0x02)), Some(0));                       // right
         assert_eq!(buttons(DualSense, false, &usb(0x06 | 0x40)), Some(DPAD_LEFT | B));    // left + Circle
         assert_eq!(buttons(DualSense, false, &usb(0x06 | 0x10)), Some(DPAD_LEFT | X));    // left + Square
-        assert_eq!(buttons(DualSense, false, &usb(0x06 | 0x20)), Some(DPAD_LEFT | A));    // left + Cross
-        assert_eq!(buttons(DualSense, false, &usb(0x06 | 0x80)), Some(DPAD_LEFT | Y));    // left + Triangle
-        assert_eq!(buttons(DualSense, false, &usb2(0x06, 0x01)), Some(DPAD_LEFT | LB));   // left + L1
-        assert_eq!(buttons(DualSense, false, &usb2(0x06, 0x02)), Some(DPAD_LEFT | RB));   // left + R1
-        assert_eq!(buttons(DualSense, false, &usb2(0xf8, 0x03)), Some(A | B | X | Y | LB | RB));
-        // L2, R2, Create, Options, L3 and R3 are not used, nor is any other byte
-        assert_eq!(buttons(DualSense, false, &usb2(0x08, 0xfc)), Some(0));
-        let mut rest = vec![0xffu8; 64]; rest[0] = 0x01; rest[8] = 0x08; rest[9] = 0;
-        assert_eq!(buttons(DualSense, false, &rest), Some(0));
+        assert_eq!(buttons(DualSense, false, &usb(0x08 | 0x20 | 0x80)), Some(0));         // Cross and Triangle are not used
     }
 
     #[test]
@@ -267,16 +253,7 @@ mod tests {
         assert_eq!(buttons(DualSense, true, &full), Some(DPAD_LEFT | B));
         let mut short = vec![0u8; 10]; short[0] = 0x01; short[5] = 0x06 | 0x10;
         assert_eq!(buttons(DualSense, true, &short), Some(DPAD_LEFT | X));
-        full[9] = 0x06 | 0x80; full[10] = 0x01;
-        assert_eq!(buttons(DualSense, true, &full), Some(DPAD_LEFT | Y | LB));
-        short[5] = 0x06 | 0x20; short[6] = 0x02;
-        assert_eq!(buttons(DualSense, true, &short), Some(DPAD_LEFT | A | RB));
         assert_eq!(buttons(DualSense, true, &usb(0x06)[..4]), None);                      // too short
-        // cut off between the two button bytes: None, or a held L1 or R1 would look let go
-        assert_eq!(buttons(DualSense, false, &usb(0x06)[..9]), None);
-        assert_eq!(buttons(DualSense, false, &usb(0x06)[..10]), Some(DPAD_LEFT));
-        assert_eq!(buttons(DualSense, true, &full[..10]), None);
-        assert_eq!(buttons(DualSense, true, &short[..6]), None);
         assert_eq!(buttons(DualSense, false, &full), None);                               // 0x31 is not a USB report
         let mut other = usb(0x06); other[0] = 0x05;
         assert_eq!(buttons(DualSense, false, &other), None);
@@ -291,17 +268,13 @@ mod tests {
         for (bt, len, id, at) in [(false, 64, 0x01, 5), (true, 78, 0x11, 7), (true, 547, 0x11, 7), (true, 10, 0x01, 5)] {
             let read = |b: u8| buttons(DualShock4, bt, &report(len, id, at, b));
             assert_eq!(read(0x08), Some(0));                        // hat centred, nothing pressed
-            for hat in [0x05, 0x06, 0x07] { assert_eq!(read(hat), Some(DPAD_LEFT)); }
-            for hat in [0x00, 0x01, 0x02, 0x03, 0x04] { assert_eq!(read(hat), Some(0)); }
+            for (hat, want) in [(0x00, DPAD_UP), (0x01, DPAD_UP), (0x02, 0), (0x03, DPAD_DOWN), (0x04, DPAD_DOWN),
+                                (0x05, DPAD_LEFT | DPAD_DOWN), (0x06, DPAD_LEFT), (0x07, DPAD_LEFT | DPAD_UP)] {
+                assert_eq!(read(hat), Some(want), "{hat}");
+            }
             assert_eq!(read(0x06 | 0x40), Some(DPAD_LEFT | B));     // left + Circle
             assert_eq!(read(0x06 | 0x10), Some(DPAD_LEFT | X));     // left + Square
-            assert_eq!(read(0x06 | 0x20), Some(DPAD_LEFT | A));     // left + Cross
-            assert_eq!(read(0x06 | 0x80), Some(DPAD_LEFT | Y));     // left + Triangle
-            let read1 = |b1: u8| { let mut r = report(len, id, at, 0x06); r[at + 1] = b1; buttons(DualShock4, bt, &r) };
-            assert_eq!(read1(0x01), Some(DPAD_LEFT | LB));          // left + L1
-            assert_eq!(read1(0x02), Some(DPAD_LEFT | RB));          // left + R1
-            assert_eq!(read1(0xfc), Some(DPAD_LEFT));               // L2, R2, Share, Options, L3 and R3 are not used
-            assert_eq!(buttons(DualShock4, bt, &report(at + 1, id, at, 0x06)), None); // no second button byte
+            assert_eq!(read(0x08 | 0x20 | 0x80), Some(0));          // Cross and Triangle are not used
         }
         assert_eq!(buttons(DualShock4, true, &report(78, 0x31, 9, 0x06)), None);  // a DualSense's report
         assert_eq!(buttons(DualSense, true, &report(78, 0x11, 7, 0x06)), None);   // and the other way round
@@ -318,8 +291,8 @@ mod tests {
         assert_eq!(buttons(DualShock4, true, &[0x11]), None);         // too short for the flag
     }
 
-    /// Reads the real pad for 30 s and prints each change of the seven buttons with the raw bytes 5 to 10 of the report
-    /// (both button bytes are among them in every layout), so the layout can be checked against hardware:
+    /// Reads the real pad for 30 s and prints each change of the three buttons (D-pad left, Circle, Square) with the
+    /// raw bytes 5 to 10 of the report (the button byte is one of them in every layout), so the layout can be checked against hardware:
     /// `cargo test --release live_dualsense -- --ignored --nocapture`.
     #[test]
     #[ignore = "needs a DualSense or DualShock 4 connected and someone pressing its buttons"]
@@ -333,10 +306,8 @@ mod tests {
             let raw = [h.last[5], h.last[6], h.last[7], h.last[8], h.last[9], h.last[10]];
             match r {
                 Ok(Some(b)) if b != last || raw != last_raw => {
-                    let on = |bit: u16| b & bit != 0;
-                    println!("{:>6} ms  dpad-left {:<5} circle {:<5} square {:<5} r1 {:<5} l1 {:<5} triangle {:<5} \
-                              cross {:<5}  bytes 5..10 = {:02x?}  (id {:02x}, {} reports)", t0.elapsed().as_millis(),
-                             on(DPAD_LEFT), on(B), on(X), on(RB), on(LB), on(Y), on(A), raw, h.last[0], h.reports);
+                    println!("{:>6} ms  dpad-left {:<5} circle {:<5} square {:<5}  bytes 5..10 = {:02x?}  (id {:02x}, {} reports)",
+                             t0.elapsed().as_millis(), b & DPAD_LEFT != 0, b & B != 0, b & X != 0, raw, h.last[0], h.reports);
                     last = b; last_raw = raw;
                 }
                 Ok(_) => {}
