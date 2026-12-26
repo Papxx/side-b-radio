@@ -380,6 +380,7 @@ impl Link {
         if sound(&new) != sound(&self.set) { set_sound(&new, self.pad_volume.unwrap_or(new.volume_db)); }
         if (new.album_art, new.phone_app) != (self.set.album_art, self.set.phone_app) { self.art.set(new.album_art, new.phone_app); }
         crate::pad::configure(new.controller_skip, new.volume_buttons());
+        if self.set.phone_app && !new.phone_app { self.foot.end(); crate::phone::clear(); }
         // what it does at the game's start is over: this is only whether Spotify is handed back playing
         self.pause_on_start = new.pause_on_start;
         self.continuous = new.continuous_playback;
@@ -397,6 +398,7 @@ impl Link {
         let db = pressed_db(self.pad_volume.unwrap_or(self.set.volume_db), boost, presses);
         let (min, max) = press_range(boost);
         self.volume_up = Some((Instant::now(), crate::hints::volume(db, min, max)));
+        if self.pad_volume == Some(db) { return; } // held on at the end of the range
         self.pad_volume = Some(db);
         set_sound(&self.set, db);
         log(&format!("pad: the station's volume is now {db:+.1} dB (volume_db = {db} in vi_radio.toml would keep it)"));
@@ -414,6 +416,7 @@ impl Link {
 
     /// The song on the wheel; with wheel_hints also the buttons, while the wheel is held open, and the volume (hints.rs).
     fn show(&mut self) {
+        self.tell_close();
         let mut text = self.last_song.clone();
         if self.set.wheel_hints {
             let volume = self.volume_up.as_ref().filter(|(at, _)| at.elapsed() < crate::hints::VOLUME_FOR).map(|(_, v)| v.as_str());
@@ -437,11 +440,14 @@ impl Link {
     /// before the station took it and pause_on_start = false.
     fn hands_back(&self) -> bool { self.foot.on() || (self.was_playing && !self.pause_on_start) }
 
+    /// close.rs is to pause Spotify for music on foot. Called when Spotify has been asked to, so that it is never left out.
+    fn tell_close(&self) { crate::foot::ON.store(self.foot.on(), Ordering::SeqCst); }
+
     /// The phone app's presses. True = Spotify was asked for something: what this tick has seen of it may be stale.
     fn phone_presses(&mut self, s: &Session) -> bool {
         let mut sent = false;
         for (at, press) in crate::phone::take() {
-            if !crate::pad::fresh(at) { continue; }
+            if !crate::pad::fresh(at) || crate::close::closing() { continue; }
             self.start_check = None; // the player wants music: none of it is paused as left over from before the game
             let skip = match press { Press::Next => Some((Ask::Next, "next song")), Press::Previous => Some((Ask::Previous, "previous song")), _ => None };
             if let Some((skip, what)) = skip { log_answer(what, "phone", ask(s, skip)); }
@@ -451,10 +457,12 @@ impl Link {
                 if !self.look.station { self.ours_playing = false; } // no longer the station's: its volume comes back
                 self.look.playing = play;
                 self.look.grace = false;
+                if play { self.tell_close(); }
                 log_answer(if play { "play" } else { "pause" }, "phone", ask(s, if play { Ask::Play } else { Ask::Pause }));
             }
             sent = true;
         }
+        self.tell_close();
         sent
     }
 
@@ -515,11 +523,11 @@ impl Link {
         let grace_len = if self.hands_back() { HANDBACK_GRACE } else { GRACE };
         // continuous_playback: the grace never ends (only a capture that can no longer feed the game, !inj, ends it)
         let grace = inj && self.session && !crate::close::closing() && !want && self.ours_playing
-            && ((self.continuous && !self.foot.on()) || self.left_at.map(|t| t.elapsed() < grace_len).unwrap_or(false));
+            && ((self.continuous && !self.foot.on() && !self.foot.held()) || self.left_at.map(|t| t.elapsed() < grace_len).unwrap_or(false));
         self.last_want = want;
         // item 3: Spotify through the game while our station plays (lowers / restores Spotify's own output)
         // hand_back as it will be once this tick has looked at Spotify (below): a new take decides it from the last look
-        let hand_back = !self.pause_on_start && if want && !self.ours_playing { self.last_playing } else { self.was_playing };
+        let hand_back = !self.pause_on_start && !self.foot.on() && if want && !self.ours_playing { self.last_playing } else { self.was_playing };
         // only with Spotify in the media controls (#30): without them nothing can play it for the station, and lowered it
         // would only be silent on the PC too
         self.vol.tick(want && inj && self.session, grace, self.last_playing, hand_back);
@@ -565,7 +573,6 @@ impl Link {
         // This tick's volume step ran without the newly appeared session. Keep controller presses queued until the
         // next tick lowers it before any play or skip request. Wanting the station also finishes the startup check.
         if appeared && want { self.start_check = None; return Ok(()); }
-        let skips = crate::pad::take(); // controller presses (pad.rs): acted on below, or dropped
         let Some(s) = spotify else {
             // Spotify running but not in Windows' media controls: the station can neither play it nor show its songs. A
             // Spotify that has played nothing since it started is often not there yet (it shows up with its first song);
@@ -584,8 +591,9 @@ impl Link {
                     }
                 }
             }
-            if !skips.is_empty() || !crate::phone::take().is_empty() { log("pad: skip ignored (Spotify is not running)"); }
-            self.foot.end();
+            let (pad, phone) = (crate::pad::take(), crate::phone::take());
+            if !pad.is_empty() || !phone.is_empty() { log("link: press ignored (Spotify is not running)"); }
+            self.foot.gone(Instant::now());
             self.look = Look { station: want, other, ..Look::default() };
             self.start_check = None; // not running when the game started: nothing to pause
             crate::dance::MUSIC.store(false, Ordering::Relaxed);
@@ -612,12 +620,13 @@ impl Link {
         if self.phone_presses(&s) { return Ok(()); }
         // controller skip (pad.rs): only while our station plays (Spotify playing for anything else is not ours to skip)
         let mut sent = false;
-        for (at, k) in skips {
+        for (at, k) in crate::pad::take() {
             let what = if k == crate::pad::Skip::Next { "next song" } else { "previous song" };
             // checked right before each skip: the calls above (or an earlier skip) take time, the player can tune away
             if !crate::pad::fresh(at) { log(&format!("pad: {what} dropped (pressed too long ago)")); continue; }
             if !want_now() { log("pad: skip ignored (the game is not playing the Spotify station)"); continue; }
             sent = true;
+            self.foot.release();
             log_answer(what, "controller", ask(&s, if k == crate::pad::Skip::Next { Ask::Next } else { Ask::Previous }));
         }
         // a skip waited: `want` and `playing` above may be stale now (the player tuned away meanwhile); the rest is
@@ -630,8 +639,9 @@ impl Link {
         let track_no = props.TrackNumber().unwrap_or(-1);
         self.last_playing = playing;
         crate::dance::MUSIC.store(playing, Ordering::Relaxed); // Lucia and Jason only dance while there is music
-        // the station takes Spotify: was it already playing? (pause_on_start = false hands it back so)
-        if want && !self.ours_playing { self.was_playing = playing; }
+        // the station takes Spotify: was it already playing? (pause_on_start = false hands it back so; music on foot is
+        // handed back for as long as it is on, see hands_back, and ends with the game)
+        if want && !self.ours_playing { self.was_playing = playing && !self.foot.on(); }
         if want && playing { self.ours_playing = true; }
         // closing() again: the media calls above can take a while, and a close meanwhile has put the volume back
         if want && !playing && !crate::close::closing() && !self.foot.held() {
@@ -639,7 +649,8 @@ impl Link {
         } else if !want && playing && self.ours_playing && !grace {
             if self.hands_back() {
                 self.ours_playing = false; // keeps playing; its volume comes back (SpotifyVolume, 600 ms)
-                log("link: Spotify handed back playing (it was playing before the station took it)");
+                log(if self.foot.on() { "link: music on foot goes on without the station" }
+                    else { "link: Spotify handed back playing (it was playing before the station took it)" });
             } else {
                 s.TryPauseAsync()?.join()?; self.ours_playing = false;
             }

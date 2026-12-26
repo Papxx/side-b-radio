@@ -59,6 +59,12 @@ pub fn show(now: Now) {
     if n.as_ref() != Some(&now) { *n = Some(now); }
 }
 
+/// `phone_app` was switched off: nothing pressed counts any more.
+pub fn clear() {
+    presses().clear();
+    *NOW.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +85,9 @@ mod tests {
             press(Press::Previous);
             assert_eq!(take().len(), 1);
         }
+        press(Press::PlayPause);
+        press(Press::Louder);
+        clear();
+        assert!(!pending() && take().is_empty() && take_volume_steps() == 0);
     }
 }

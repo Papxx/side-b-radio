@@ -26,6 +26,9 @@
 //! process", taskkill /F), the title ending or restarting itself (its own exit or TerminateProcess, a restart from the
 //! game's menu), a lost graphics device, power loss. For those the volume file stays (inject.rs saved_line) and the
 //! next game start puts the volume back.
+//!
+//! Music on foot (foot.rs, started in the phone app) is paused here as well: nothing is lowered then, but it ends with
+//! the game.
 use crate::log;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -93,15 +96,15 @@ fn seen(hwnd: HWND, message: u32, wparam: WPARAM) {
     if !ends_window(message, wparam) || !watched(hwnd as usize) { return; }
     hold();
 }
-/// Wake our thread and, if Spotify is lowered, wait until it has put the volume back. A close comes as several messages
-/// (SC_CLOSE, WM_CLOSE, WM_DESTROY): only the first finds it lowered.
+/// Wake our thread and, if Spotify is lowered (or plays on foot), wait until it has put the volume back (paused it). A
+/// close comes as several messages (SC_CLOSE, WM_CLOSE, WM_DESTROY): only the first finds it lowered.
 fn hold() {
     let before = HANDLED.load(Ordering::SeqCst);
     // the close noted first: a lowering that starts after this sees closing() and lowers nothing; one already under way
     // (lowering()) is waited for like a lowered Spotify (inject.rs SpotifyVolume::lower)
     CLOSE_AT.store(now_ms(), Ordering::SeqCst);
     // Read LOWERING first: if lower() has finished, its recovery file is visible to the following check.
-    let lowered = crate::inject::lowering() || crate::inject::lowered();
+    let lowered = crate::inject::lowering() || crate::inject::lowered() || crate::foot::ON.load(Ordering::SeqCst);
     if lowered { HELD.store(true, Ordering::SeqCst); }
     signal();
     if !lowered { return; }
@@ -236,7 +239,9 @@ fn run() {
         if n % 10 == 0 && unsafe { hooks.scan() } { signal(); }
         n = n.wrapping_add(1);
         if unsafe { WaitForSingleObject(ev as _, 100) } == WAIT_OBJECT_0 && !STOP.load(Ordering::SeqCst) {
-            let still_playing = crate::inject::restore_on_close(HELD.swap(false, Ordering::SeqCst));
+            let on_foot = crate::foot::ON.load(Ordering::SeqCst);
+            let mut still_playing = crate::inject::restore_on_close(HELD.swap(false, Ordering::SeqCst));
+            if on_foot { still_playing |= crate::inject::pause_playing_spotify(Duration::from_millis(500)).is_none(); }
             HANDLED.fetch_add(1, Ordering::SeqCst);
             // the pause did not get through in time, so the volume went first: try it once more
             if still_playing { crate::inject::pause_playing_spotify(Duration::from_secs(2)); }
