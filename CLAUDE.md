@@ -65,6 +65,7 @@ cargo test --release --locked
 | `icon.rs`, `art.rs` | Sendersymbol, auf Wunsch das Albumcover (`album_art`) |
 | `songs.rs`, `artists.rs` | Titel und Künstler im Rad; Künstler werden aus dem Spotify-Fenster gelesen |
 | `link.rs` | Verbindung zu Spotify (Start, Pause, nächster Titel) und die meisten Einstellungen aus `vi_radio.toml` |
+| `settings.rs` | Liest die Einstellungen für `link.rs`; `live_settings`: Änderungen im laufenden Spiel übernehmen |
 | `inject.rs` | Spielt den Spotify-Ton über das Spiel ab; stellt Spotify selbst leise und wieder laut |
 | `beat.rs`, `dance.rs` | Nimmt den Spotify-Ton auf, misst das Tempo, steuert das Tanzen im Auto |
 | `loud.rs`, `files.rs` | Lautstärke lokaler Dateien messen und angleichen |

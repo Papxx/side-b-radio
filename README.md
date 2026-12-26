@@ -35,6 +35,8 @@ What is different here so far:
 * **Updates are off by default**, and only ever come from this repository, never from the original's.
 * **The log names the fork**: each game start in `vi_radio.log` begins with a line that says Side B Radio, its version, and
   what it is based on.
+* **Settings without a restart**: `live_settings = true` takes changes in `vi_radio.toml` over while the game runs (off by
+  default).
 
 The files keep their names (`vi_radio.asi`, `vi_radio.toml`, `vi_radio.log`), so existing settings keep working. That also
 means it **replaces** the original: never put both into folders your game loads .asi files from.
@@ -105,6 +107,10 @@ start; raise it in Windows' volume mixer meanwhile.
 
 Settings go in a `vi_radio.toml` text file next to `vi_radio.asi`, one per line, e.g. `album_art = true`. All are
 optional; the ones below are explained where they matter.
+
+**Changing settings while you play** (new in this fork): with `live_settings = true` in `vi_radio.toml` when the game
+starts, later changes to the file work about a second after you save it. `vi_radio.log` says what was taken over. The two
+settings for local files and the update settings still need a game start, and so does turning `live_settings` on.
 
 Keep Spotify's **Normalize volume** on (Settings > Playback, level *Normal*): songs then come out as loud as the
 game's. With normalization off everything plays louder.
