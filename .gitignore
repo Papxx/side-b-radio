@@ -5,11 +5,13 @@
 !/.gitattributes
 !/README.md
 !/LICENSE
+!/CLAUDE.md
 !/logo.png
 !/assets/
 !/docs/
 /docs/*
 !/docs/images/
+!/docs/superpowers/
 !/.github/
 
 !/asi/
