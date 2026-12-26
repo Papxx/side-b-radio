@@ -31,6 +31,7 @@ mod settings;
 mod hints;
 mod foot;
 mod phone;
+mod vise;
 pub mod artists;
 pub mod dance;
 pub mod beat;
