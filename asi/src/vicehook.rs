@@ -6,7 +6,8 @@
 //!
 //! There are two of them, and this works with both: the original, and the one VISE brings (src/compat/vicehook there).
 //! VISE's never sends the event `phone_select`, has no `phoneCall`, takes ViceHook's drawing off for whoever asks, and
-//! draws ours over a fixed part of the window instead of on the phone's glass.
+//! draws ours over a fixed part of the window instead of on the phone's glass. With VISE the tile is its own (vise.rs),
+//! which has our name and picture; ViceHook's is grey, and we write the name.
 //!
 //! ViceHook runs our script() between two frames on the game's own script thread, and the game stands still meanwhile:
 //! nothing in here waits, reads a file or writes the log there (say() leaves the lines for poll()). lib.rs's start-up
@@ -124,22 +125,53 @@ const IS_VISE: &str = "vise_compat_vicehook_init";
 
 // ---- the tile
 
-/// What was chosen on the phone since the last look.
+/// What was chosen on the phone since the last look; for our tile, who told of it.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-enum Chosen { #[default] Nothing, Ours, Other }
+enum Chosen { #[default] Nothing, Ours(&'static str), Other }
+/// ViceHook's word for it.
+const EVENT: &str = "the phone's event";
 
-/// The app's tile on the home screen. This is the one place for another way to have one (VISE's own table, with a real
-/// name and icon): Shell::new picks it. Only the script calls these.
+/// Why there is no tile yet: asked again in a second, or not any more.
+enum Refused { Later, Never(String) }
+
+/// The app's tile on the home screen, VISE's or ViceHook's: there is only ever one of them (Shell::keep_tile). Only the
+/// script calls these.
 trait Tile {
-    /// Puts it there, from the phone's next opening on. false: not possible yet, asked again.
-    fn add(&mut self) -> bool;
+    /// Puts it there; it shows when the phone is opened next.
+    fn add(&mut self) -> Result<(), Refused>;
     fn there(&mut self) -> bool;
-    fn remove(&mut self);
+    /// false: it is still there, and to be asked again in the next frame.
+    fn remove(&mut self) -> bool;
+    /// In every frame.
     fn chosen(&mut self) -> Chosen;
     /// It has the focus, or had it last: also true while the phone is closed.
     fn focused(&mut self) -> bool;
-    /// The phone shows the app's name under it by itself.
+    /// It has our name and picture.
     fn named(&self) -> bool;
+    fn phone_open(&self) -> bool { true }
+    /// Our app is over the home screen from now on, or no more: once each time.
+    fn claim(&mut self, _on: bool) {}
+}
+
+/// VISE's (vise.rs).
+struct ViseTile(crate::vise::Vise);
+impl Tile for ViseTile {
+    fn add(&mut self) -> Result<(), Refused> {
+        let Some(icon) = crate::vise::icon() else { return Err(Refused::Never("no picture".into())) };
+        match self.0.add(crate::vise::NAME, crate::vise::LABEL, icon) {
+            Ok(_) => Ok(()), // on the phone, or waiting for it to open
+            Err(e) if e.later() => Err(Refused::Later),
+            Err(e) => Err(Refused::Never(e.to_string())),
+        }
+    }
+    fn there(&mut self) -> bool { self.0.has_tile() }
+    /// Refused for good is as good as gone: it cannot be asked again, and opens nothing without us.
+    fn remove(&mut self) -> bool { !self.0.remove().is_err_and(|e| e.later()) }
+    fn chosen(&mut self) -> Chosen { if self.0.opened() { Chosen::Ours("VISE's launch") } else { Chosen::Nothing } }
+    fn focused(&mut self) -> bool { self.0.focused() }
+    fn named(&self) -> bool { true }
+    fn phone_open(&self) -> bool { self.0.phone_open() }
+    fn claim(&mut self, on: bool) { self.0.claim(on); } // refused: the phone may turn a page under the app, no more
 }
 
 /// The tile of ViceHook's own calls: a grey one without a name.
@@ -157,8 +189,8 @@ impl HookTile {
     }
 }
 impl Tile for HookTile {
-    fn add(&mut self) -> bool {
-        if unsafe { (self.api.phone_app_add)(APP, ICON) } == 0 { return false; }
+    fn add(&mut self) -> Result<(), Refused> {
+        if unsafe { (self.api.phone_app_add)(APP, ICON) } == 0 { return Err(Refused::Later); }
         // a reload of ViceHook's plugins, which took the tile, may have taken the subscription too, or not: a new one.
         // None (0) is no harm, and VISE's never calls it: the A press opens the app as well
         self.unsubscribe();
@@ -166,15 +198,15 @@ impl Tile for HookTile {
         let to = std::ptr::from_ref(self.chosen).cast_mut().cast();
         self.event = unsafe { (self.api.event_subscribe)(crate::OUR_MODULE, c"phone_select".as_ptr(), on_select, to) };
         self.focused(); // the first call makes ViceHook watch the phone; the event comes only from then on
-        true
+        Ok(())
     }
     fn there(&mut self) -> bool { unsafe { (self.api.phone_app_shown)(APP) != -1 } }
-    fn remove(&mut self) {
+    fn remove(&mut self) -> bool {
         self.unsubscribe();
-        unsafe { (self.api.phone_app_remove)(APP); }
+        unsafe { (self.api.phone_app_remove)(APP) != 0 || !self.there() }
     }
     fn chosen(&mut self) -> Chosen {
-        match self.chosen.swap(0, Ordering::SeqCst) { 1 => Chosen::Ours, 2 => Chosen::Other, _ => Chosen::Nothing }
+        match self.chosen.swap(0, Ordering::SeqCst) { 1 => Chosen::Ours(EVENT), 2 => Chosen::Other, _ => Chosen::Nothing }
     }
     fn focused(&mut self) -> bool { unsafe { (self.api.phone_focused_app)() == APP } }
     fn named(&self) -> bool { false }
@@ -184,14 +216,14 @@ impl Tile for HookTile {
 /// `to` is add()'s.
 extern "C" fn on_select(_: *const c_char, json: *const c_char, to: *mut c_void) {
     if json.is_null() || to.is_null() { return; }
-    let what = match catch_unwind(|| chosen(unsafe { CStr::from_ptr(json) }.to_bytes())) { Ok(Chosen::Ours) => 1, Ok(Chosen::Other) => 2, _ => return };
+    let what = match catch_unwind(|| chosen(unsafe { CStr::from_ptr(json) }.to_bytes())) { Ok(Chosen::Ours(_)) => 1, Ok(Chosen::Other) => 2, _ => return };
     unsafe { &*to.cast::<AtomicU8>() }.store(what, Ordering::SeqCst);
 }
 /// `{"focused":ID,"item":N,"home":BOOL}` (main.h phoneFocusedApp): the player chose an item of the phone.
 fn chosen(json: &[u8]) -> Chosen {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(json) else { return Chosen::Nothing };
     let (Some(focused), Some(item), Some(home)) = (v["focused"].as_u64(), v["item"].as_u64(), v["home"].as_bool()) else { return Chosen::Nothing };
-    if focused == APP as u64 && item == LAUNCH as u64 && home { Chosen::Ours } else { Chosen::Other }
+    if focused == APP as u64 && item == LAUNCH as u64 && home { Chosen::Ours(EVENT) } else { Chosen::Other }
 }
 
 // ---- the app: what is seen in one frame, and what is to be done then
@@ -235,8 +267,10 @@ struct Open {
     since: Instant,
     up: u16,                        // the buttons seen up since it opened: only those count
     repeat: Option<(u16, Instant)>, // the volume's button that is held, and when it counts again
-    event: bool,                    // for the log: the event for it came,
-    moved: bool,                    // and the focus went away under it (so the game still gets the d-pad)
+    // for the log, to see in the first tests what the game still gets under the app:
+    told: bool,  // not only the A press said that the tile was chosen
+    again: bool, // it was chosen again
+    moved: bool, // the focus went away
 }
 
 impl State {
@@ -257,11 +291,11 @@ impl State {
         } else if s.phone && !s.call {
             // either tells of the same press; the other one then finds the app open
             let press = s.focused && fresh & A != 0 && self.let_go.is_none();
-            let event = s.chosen == Chosen::Ours;
-            if event || press {
+            let told = if let Chosen::Ours(who) = s.chosen { Some(who) } else { None };
+            if told.is_some() || press {
                 self.let_go = None;
-                self.open = Some(Open { since: now, up: 0, repeat: None, event, moved: false });
-                todo.say = Some(format!("phone: the app was opened by {}", if event { "the phone's event" } else { "the A press" }));
+                self.open = Some(Open { since: now, up: 0, repeat: None, told: told.is_some(), again: false, moved: false });
+                todo.say = Some(format!("phone: the app was opened by {}", told.unwrap_or("A on its tile")));
             }
         }
         todo.hold = self.open.is_some() || self.let_go.is_some();
@@ -273,7 +307,9 @@ impl State {
     /// The buttons in the open app; true = back.
     fn buttons(&mut self, s: &Seen, fresh: u16, now: Instant, todo: &mut Todo) -> bool {
         let Some(o) = &mut self.open else { return false };
-        o.event |= s.chosen == Chosen::Ours; // our tile chosen again under the app (the game still got the A): nothing more
+        if matches!(s.chosen, Chosen::Ours(_)) { // the press that opened it; later the game still got an A: nothing to do
+            if now.saturating_duration_since(o.since) < Duration::from_secs(1) { o.told = true; } else { o.again = true; }
+        }
         o.moved |= !s.focused;
         let Some(down) = s.pad else { o.repeat = None; return false };
         let pressed = fresh & o.up;
@@ -296,10 +332,11 @@ impl State {
         false
     }
 
-    /// Closes it; the log's line, with what shows how ViceHook does in this game.
+    /// Closes it; the log's line.
     fn close(&mut self, why: &str) -> Option<String> {
         let o = self.open.take()?;
-        Some(format!("phone: the app was closed ({why}){}{}", if o.event { "" } else { "; no event came for it" },
+        Some(format!("phone: the app was closed ({why}){}{}{}", if o.told { "" } else { "; only the A press told that it was chosen" },
+                     if o.again { "; its tile was chosen again under it: the game still gets A" } else { "" },
                      if o.moved { "; the focus moved under it: the game still gets the d-pad or the stick" } else { "" }))
     }
 }
@@ -396,7 +433,14 @@ impl Hooks {
 }
 
 /// The rest of the mod, as the app sees it.
-struct Ours { press: fn(Press), now: fn() -> Now, cover_id: fn() -> Option<u64>, cover: fn() -> Option<(u64, Vec<u8>)>, open: fn(bool) }
+struct Ours {
+    press: fn(Press),
+    now: fn() -> Now,
+    cover_id: fn() -> Option<u64>,
+    cover: fn() -> Option<(u64, Vec<u8>)>,
+    open: fn(bool),
+    vise: fn() -> Option<Box<dyn Tile>>, // VISE's way to a tile, None: not there (yet)
+}
 
 /// Waits (ms): nothing to do, the phone is closed, until the next frame.
 const IDLE: u32 = 500;
@@ -404,6 +448,10 @@ const CLOSED: u32 = 100;
 const FRAME: u32 = 0;
 /// The tile is looked after this often.
 const TILE_EVERY: Duration = Duration::from_secs(1);
+/// How long VISE's own way to a tile is waited for, where the ViceHook is VISE's.
+const VISE_WAIT: Duration = Duration::from_secs(30);
+/// How long a tile that cannot be taken away just now is asked to go: less than vi_link_stop waits for us.
+const REMOVE_WAIT: Duration = Duration::from_secs(2);
 /// phoneCall can take 0.1 s now and then (main.h).
 const CALL_EVERY: Duration = Duration::from_millis(400);
 /// The open app is put up again this often: the phone has one layer for all plugins, the last one shown.
@@ -414,6 +462,8 @@ struct Shell {
     api: Api,
     ours: Ours,
     tile: Box<dyn Tile>,
+    vise: Option<Option<Instant>>, // Some: VISE's tile may still come, and is waited for since then
+    removing: Option<Instant>,     // the tile is to go, since then
     state: State,
     said: Vec<String>,        // for the log
     off: bool,                // it cannot work here
@@ -434,23 +484,26 @@ struct Shell {
 
 impl Shell {
     fn new(api: Api, ours: Ours) -> Shell {
-        Shell { api, ours, tile: Box::new(HookTile::new(api)), state: State::default(), said: Vec::new(), off: false, has_tile: false,
-                tile_due: None, refused: None, told: [false; 2], hooks: Hooks::default(), call: false, call_due: None, up: View::Nothing,
-                up_due: None, layers: [0; 2], drawn: None, covers: Covers::default(), widths: Widths::default() }
+        Shell { api, ours, tile: Box::new(HookTile::new(api)), vise: api.vise.then_some(None), removing: None,
+                state: State::default(), said: Vec::new(), off: false, has_tile: false, tile_due: None, refused: None, told: [false; 2],
+                hooks: Hooks::default(), call: false, call_due: None, up: View::Nothing, up_due: None, layers: [0; 2], drawn: None,
+                covers: Covers::default(), widths: Widths::default() }
     }
 
     /// One look, `on` = `phone_app`; how long to wait then (ms).
     fn step(&mut self, on: bool, now: Instant) -> u32 {
-        if !on || self.off { self.clear(now); return IDLE; }
+        if !on || self.off { return self.clear(now); }
+        self.removing = None;
         if self.tile_due.is_none_or(|t| now >= t) { self.tile_due = Some(now + TILE_EVERY); self.keep_tile(now); }
         if !self.has_tile { self.show(View::Nothing, now); self.state = State::default(); self.hold(false); return CLOSED; }
         let t = Instant::now();
-        let phone = unsafe { (self.api.phone_screen_open)() } != 0;
-        if self.hooks.hopeless(phone, t.elapsed(), now) {
+        let open = unsafe { (self.api.phone_screen_open)() } != 0;
+        if self.hooks.hopeless(open, t.elapsed(), now) {
             self.off = true;
             self.said.push("phone: ViceHook cannot draw on the phone here (ViceHook.log says why): no app on it".into());
             return FRAME;
         }
+        let phone = open && self.tile.phone_open();
         let focused = phone && self.tile.focused();
         self.look_for_a_call(phone && (focused || self.state.open.is_some()), now);
         let pad = if phone || self.state.let_go.is_some() { self.pad() } else { None };
@@ -474,26 +527,44 @@ impl Shell {
         if app { unsafe { (self.api.hold_game_pad)(crate::OUR_MODULE, c"Side B Radio".as_ptr(), HELD as u32); } }
     }
 
-    /// Nothing of ours is on the phone any more.
-    fn clear(&mut self, now: Instant) {
+    /// Nothing of ours is on the phone any more; has_tile is false once the tile is gone too. How long to wait then (ms).
+    fn clear(&mut self, now: Instant) -> u32 {
         self.hold(false);
         self.show(View::Nothing, now);
         self.state = State::default();
         (self.tile_due, self.refused, self.call_due, self.call) = (None, None, None, false);
-        if std::mem::take(&mut self.has_tile) {
-            self.tile.remove();
-            self.said.push("phone: the app's tile is taken away".into());
-        }
+        if !self.has_tile { return IDLE; }
+        let gone = self.tile.remove();
+        if !gone && now.saturating_duration_since(*self.removing.get_or_insert(now)) < REMOVE_WAIT { return FRAME; }
+        (self.has_tile, self.removing) = (false, None);
+        self.said.push(if gone { "phone: the app's tile is taken away" } else { "phone: the app's tile could not be taken away; it opens nothing now" }.into());
+        IDLE
     }
 
-    /// Adds the tile, and again after a reload of ViceHook's plugins, which takes all tiles.
+    /// Adds the tile, and again when it is gone (a reload of ViceHook's plugins takes all of them, a new start of VISE's
+    /// core too). VISE's own first, ViceHook's where that cannot be had.
     fn keep_tile(&mut self, now: Instant) {
         if self.has_tile && self.tile.there() { return; }
-        let had = self.has_tile;
-        self.has_tile = self.tile.add();
-        if self.has_tile {
+        let had = std::mem::take(&mut self.has_tile);
+        if let Some(since) = &mut self.vise {
+            if let Some(tile) = (self.ours.vise)() {
+                self.tile = tile;
+            } else if now.saturating_duration_since(*since.get_or_insert(now)) < VISE_WAIT {
+                return;
+            } else {
+                self.said.push("phone: VISE has no tile with a name and a picture for us: ViceHook's grey one it is".into());
+            }
+            self.vise = None;
+        }
+        let added = self.tile.add();
+        self.has_tile = added.is_ok();
+        if let Err(Refused::Never(why)) = added {
+            self.said.push(format!("phone: VISE refused our tile, {why}: ViceHook's grey one it is"));
+            self.tile = Box::new(HookTile::new(self.api)); // in a second
+        } else if self.has_tile {
             self.refused = None;
-            if !had { self.said.push("phone: the app's tile is added: it is there when the phone is opened next".into()); }
+            let which = if self.tile.named() { "VISE's, with our name and picture" } else { "ViceHook's, a grey one" };
+            if !had { self.said.push(format!("phone: the app's tile is added ({which}): it is there when the phone is opened next")); }
         } else if now.saturating_duration_since(*self.refused.get_or_insert(now)) >= Duration::from_secs(60) && !std::mem::replace(&mut self.told[0], true) {
             self.said.push("phone: ViceHook has not taken the app's tile for a minute (no room for one more, or not in this game); it is asked on".into());
         }
@@ -515,7 +586,7 @@ impl Shell {
 
     /// Puts that on the phone; false = the app cannot be shown, and nothing of ours is.
     fn show(&mut self, view: View, now: Instant) -> bool {
-        let view = if view == View::Name && self.tile.named() { View::Nothing } else { view };
+        let view = if view == View::Name && self.tile.named() { View::Nothing } else { view }; // the phone writes it
         if view == View::App { self.draw_app(); }
         // up_due: the app is put up again then, or a name that was refused is tried again
         let waits = self.up_due.is_some_and(|t| now < t);
@@ -523,11 +594,16 @@ impl Shell {
         if view == View::Name && self.layers[0] == 0 { self.layers[0] = self.record(0, &crate::phone_screen::name(), None); }
         let layer = match view { View::Nothing => 0, View::Name => self.layers[0], View::App => self.layers[1] };
         if layer != 0 && self.put(layer) {
-            (self.up, self.up_due) = (view, (view == View::App).then_some(now + SHOW_EVERY));
+            let was = std::mem::replace(&mut self.up, view);
+            if was != view && view == View::App { self.tile.claim(true); }
+            if was != view && was == View::App { self.tile.claim(false); }
+            self.up_due = (view == View::App).then_some(now + SHOW_EVERY);
             return true;
         }
         // VISE's takes off whatever is there, also another plugin's: only while ours is up, and once
-        if std::mem::take(&mut self.up) != View::Nothing { self.put(0); }
+        let was = std::mem::take(&mut self.up);
+        if was != View::Nothing { self.put(0); }
+        if was == View::App { self.tile.claim(false); }
         self.up_due = (view == View::Name).then_some(now + SHOW_EVERY);
         view != View::App
     }
@@ -592,7 +668,8 @@ impl Shell {
 // event away (VISE's removes a tile only for a script), and returns. Both allow that, though main.h says that a script
 // loops for ever (src/core.cpp scriptEntry; VISE's vise.h vise_script_fn), and nothing of ours is on its stack then. The
 // event's handler runs on the same thread, before the scripts: none is at work then, and none comes after it. Only now
-// is the script unregistered, and the DLL may go. While the game is paused there are no ticks, the script cannot end and
+// is the script unregistered, and the DLL may go. A tile that VISE does not give back at once is asked for again in the
+// next frames, for 2 s at most (Shell::clear). While the game is paused there are no ticks, the script cannot end and
 // the DLL has to stay: lib.rs's start-up thread waits in stop(), and vi_link_stop gives up on that thread after 10 s.
 
 const NONE: u8 = 0;       // no script
@@ -609,31 +686,32 @@ static API: OnceLock<Api> = OnceLock::new();
 extern "C" fn script() {
     let Some(&api) = API.get() else { return };
     let ours = Ours { press: crate::phone::press, now: crate::phone::now, cover_id: crate::phone::cover_id, cover: crate::phone::cover,
-                      open: |open| crate::phone::OPEN.store(open, Ordering::SeqCst) };
+                      open: |open| crate::phone::OPEN.store(open, Ordering::SeqCst),
+                      vise: || crate::vise::connect().map(|v| Box::new(ViseTile(v)) as Box<dyn Tile>) };
     run_script(&CONTROL, Shell::new(api, ours), &|ms| unsafe { (api.script_wait)(ms) }, &say);
 }
 
 /// Until it is told to stop. No lock and no catch_unwind is open over `wait`: ViceHook may go on on another thread.
 fn run_script(c: &Control, mut shell: Shell, wait: &dyn Fn(u32), say: &dyn Fn(String)) {
     c.script.store(RUNNING, Ordering::SeqCst);
-    let mut broken = false;
+    let mut bugs = 0;
     loop {
         let stop = c.stop.load(Ordering::SeqCst);
-        let on = !stop && c.wanted.load(Ordering::SeqCst);
+        let on = !stop && bugs == 0 && c.wanted.load(Ordering::SeqCst);
         let mut ms = IDLE;
-        if !broken {
-            // a panic must not get into ViceHook, and the game goes on without the app (lib.rs log_panics has logged it)
+        if bugs < 2 {
+            // a panic must not get into ViceHook, and the game goes on without the app (lib.rs log_panics has logged it):
+            // it is taken away in the next frame, and if that fails too, nothing is done any more
             match catch_unwind(AssertUnwindSafe(|| shell.step(on, Instant::now()))) {
                 Ok(next) => ms = next,
                 Err(_) => {
-                    broken = true;
-                    say("phone: that was a bug in the phone app: it is taken away until the next game start".into());
-                    let _ = catch_unwind(AssertUnwindSafe(|| shell.clear(Instant::now())));
+                    (bugs, ms) = (bugs + 1, FRAME);
+                    if bugs == 1 { say("phone: that was a bug in the phone app: it is taken away until the next game start".into()); }
                 }
             }
         }
         for l in shell.said.drain(..) { say(l); }
-        if stop { break; }
+        if stop && (!shell.has_tile || bugs > 1) { break; }
         wait(ms);
     }
     drop(shell);
@@ -721,6 +799,7 @@ pub fn poll() {
         Ok(api) => {
             let v = api.get_hook_version.map_or(0, |f| unsafe { f() }); // 0xMMmmpp
             crate::log(&format!("phone: ViceHook {}.{}.{}{} found", v >> 16, v >> 8 & 0xFF, v & 0xFF, if api.vise { " (VISE's)" } else { "" }));
+            if api.vise { crate::vise::prepare(); } // the tile's picture is decoded here: that waits, and the script must not
             let _ = API.set(api);
             CONTROL.script.store(REGISTERED, Ordering::SeqCst);
             unsafe { (api.script_register)(crate::OUR_MODULE, script); }
@@ -753,7 +832,7 @@ mod tests {
     #[test]
     fn the_events_text_says_whether_it_was_our_tile() {
         let event = |focused: u32, item: u32, home: bool| format!("{{\"focused\":{focused},\"item\":{item},\"home\":{home}}}");
-        assert_eq!(chosen(event(APP, LAUNCH, true).as_bytes()), Chosen::Ours);
+        assert_eq!(chosen(event(APP, LAUNCH, true).as_bytes()), Chosen::Ours(EVENT));
         assert_eq!(chosen(event(0x1234, LAUNCH, true).as_bytes()), Chosen::Other);
         assert_eq!(chosen(event(APP, LAUNCH, false).as_bytes()), Chosen::Other);
         assert_eq!(chosen(event(APP, 0xDE4D_21CB, true).as_bytes()), Chosen::Other); // the phone closes
@@ -851,7 +930,7 @@ mod tests {
     /// The phone is open, our tile has the focus, a pad with nothing pressed.
     const ON_TILE: Seen = Seen { phone: true, focused: true, chosen: Chosen::Nothing, pad: Some(0), call: false };
     fn pad(buttons: u16) -> Seen { Seen { pad: Some(buttons), ..ON_TILE } }
-    const OURS: Seen = Seen { chosen: Chosen::Ours, ..ON_TILE };
+    const OURS: Seen = Seen { chosen: Chosen::Ours(EVENT), ..ON_TILE };
     const OTHER: Seen = Seen { chosen: Chosen::Other, ..ON_TILE };
 
     #[test]
@@ -870,9 +949,9 @@ mod tests {
         p.frame(ON_TILE);
         let t = p.frame(pad(A));
         assert_eq!((t.view, t.hold, t.presses.clone()), (View::App, true, vec![]));
-        assert!(t.say.as_deref().is_some_and(|l| l.contains("A press")), "{:?}", t.say);
+        assert!(t.say.as_deref().is_some_and(|l| l.contains("by A on")), "{:?}", t.say);
         // the event for the same press comes a frame later: nothing happens twice
-        let t = p.frame(Seen { chosen: Chosen::Ours, ..pad(A) });
+        let t = p.frame(Seen { chosen: Chosen::Ours(EVENT), ..pad(A) });
         assert_eq!((t.view, t.hold, t.presses.len(), t.say), (View::App, true, 0, None));
         assert_eq!(p.hold(pad(A), 1000), (vec![], true));
         assert_eq!(p.hold(ON_TILE, 100), (vec![], true));
@@ -1002,7 +1081,13 @@ mod tests {
         assert_eq!(p.frame(ON_TILE).view, View::App);
         let stayed = p.frame(pad(B)).say.unwrap();
         assert!(moved.contains("focus moved") && !stayed.contains("focus moved"), "{moved} / {stayed}");
-        assert!(moved.contains("no event") && !stayed.contains("no event"), "{moved} / {stayed}");
+        assert!(moved.contains("only the A press") && !stayed.contains("only the A press"), "{moved} / {stayed}");
+        // long after it opened: that was the A of play / pause, which the game got too
+        let mut p = Play::opened();
+        p.hold(ON_TILE, 2000);
+        assert_eq!(p.frame(OURS).view, View::App);
+        let again = p.frame(pad(B)).say.unwrap();
+        assert!(again.contains("only the A press") && again.contains("chosen again") && !stayed.contains("chosen again"), "{again} / {stayed}");
     }
 
     // ---- drawing
@@ -1078,7 +1163,25 @@ mod tests {
     struct Hook {
         calls: Vec<String>, tiles: Vec<u32>, room: bool, focused: u32, open: bool, pad: Option<u16>, call: i32, holds: u32,
         layers: i32, recording: i32, screen: i32, shows: bool, textures: i32, subscribed: i32, pressed: Vec<Press>, now: Now, cover: Option<u64>, bug: bool, has_pad: bool,
-        event: Option<(Handler, *mut c_void)>,
+        event: Option<(Handler, *mut c_void)>, vise: Vise,
+    }
+    /// And a VISE with its own tile: what it answers, and what it was asked.
+    #[derive(Default)]
+    struct Vise { here: bool, asked: u32, refuses: Vec<Refused>, tile: bool, launches: u32, focused: bool, keeps: u32 }
+    struct FakeVise;
+    impl Tile for FakeVise {
+        fn add(&mut self) -> Result<(), Refused> {
+            hook(|h| { h.calls.push("vise add".into()); if h.vise.refuses.is_empty() { h.vise.tile = true; Ok(()) } else { Err(h.vise.refuses.remove(0)) } })
+        }
+        fn there(&mut self) -> bool { hook(|h| h.vise.tile) }
+        fn remove(&mut self) -> bool {
+            hook(|h| { h.calls.push("vise remove".into()); if h.vise.keeps > 0 { h.vise.keeps -= 1; false } else { h.vise.tile = false; true } })
+        }
+        fn chosen(&mut self) -> Chosen { hook(|h| if std::mem::take(&mut h.vise.launches) > 0 { Chosen::Ours("VISE's launch") } else { Chosen::Nothing }) }
+        fn focused(&mut self) -> bool { hook(|h| h.vise.focused) }
+        fn named(&self) -> bool { true }
+        fn phone_open(&self) -> bool { hook(|h| h.open) }
+        fn claim(&mut self, on: bool) { hook(|h| h.calls.push(format!("claim {on}"))) }
     }
     thread_local! { static HOOK: RefCell<Hook> = RefCell::new(Hook { room: true, shows: true, pad: Some(0), ..Hook::default() }); }
     fn hook<T>(f: impl FnOnce(&mut Hook) -> T) -> T { HOOK.with(|h| f(&mut h.borrow_mut())) }
@@ -1142,12 +1245,17 @@ mod tests {
             cover_id: || hook(|h| h.cover),
             cover: || hook(|h| h.cover.map(|id| (id, vec![0; 256 * 256 * 4]))),
             open: |o| hook(|h| h.has_pad = o),
+            vise: || hook(|h| { h.vise.asked += 1; h.vise.here.then(|| Box::new(FakeVise) as Box<dyn Tile>) }),
         })
     }
+    /// The same on VISE's ViceHook.
+    fn shell_on_vise() -> Shell { let s = shell(); Shell::new(Api { vise: true, ..s.api }, s.ours) }
     /// The script and its clock.
     struct Run { shell: Shell, now: Instant }
     impl Run {
         fn new() -> Run { Run { shell: shell(), now: Instant::now() } }
+        fn on_vise() -> Run { Run { shell: shell_on_vise(), now: Instant::now() } }
+        fn seconds(&mut self, n: u64) { for _ in 0..10 * n { self.now += Duration::from_millis(100); self.shell.step(true, self.now); } }
         /// One look; how long it waits then.
         fn step(&mut self) -> u32 { self.now += FRAME; self.shell.step(true, self.now) }
         fn on_tile() -> Run {
@@ -1328,6 +1436,110 @@ mod tests {
         r.now += Duration::from_secs(1);
         r.press(A);
         assert_eq!(hook(|h| (h.holds, h.screen)), (1, 2));
+    }
+
+    // ---- with VISE's own tile
+
+    #[test]
+    fn vises_own_tile_comes_first_and_alone() {
+        hook(|h| h.vise.refuses = vec![Refused::Later, Refused::Later]);
+        let mut r = Run::on_vise();
+        r.seconds(5); // VISE is not ready yet
+        assert_eq!((count("add"), count("vise add")), (0, 0));
+        hook(|h| h.vise.here = true);
+        r.seconds(5);
+        assert_eq!((count("add"), count("vise add"), hook(|h| h.vise.tile)), (0, 3, true)); // not now, not now, taken
+        assert_eq!(r.shell.said.len(), 1, "{:?}", r.shell.said);
+        // VISE writes the name under it: we put up none
+        hook(|h| (h.open, h.vise.focused) = (true, true));
+        r.seconds(3);
+        assert_eq!((count("show"), count("layer"), count("claim")), (0, 0, 0));
+        // it started again and has forgotten the tile
+        hook(|h| h.vise.tile = false);
+        r.seconds(2);
+        assert_eq!((count("add"), count("vise add"), hook(|h| h.vise.tile)), (0, 4, true));
+        assert_eq!(r.shell.said.len(), 1, "{:?}", r.shell.said);
+    }
+
+    #[test]
+    fn vicehooks_tile_where_vise_has_none_for_us() {
+        // refused for good
+        hook(|h| { h.vise.here = true; h.vise.refuses = vec![Refused::Never("3 (not supported)".into())] });
+        let mut r = Run::on_vise();
+        r.seconds(300);
+        assert_eq!((count("vise add"), count("add"), hook(|h| (h.tiles.clone(), h.vise.tile, h.vise.asked))), (1, 1, (vec![APP], false, 1)));
+        assert_eq!(r.shell.said.len(), 2, "{:?}", r.shell.said);
+        assert!(r.shell.said[0].contains("3 (not supported)"), "{:?}", r.shell.said);
+        // it never comes
+        hook(|h| { h.vise = Vise::default(); h.tiles.clear(); h.calls.clear() });
+        let mut r = Run::on_vise();
+        r.seconds(29);
+        assert_eq!(count("add"), 0);
+        r.seconds(300);
+        assert_eq!((count("vise add"), count("add")), (0, 1));
+        assert!(hook(|h| h.vise.asked) <= 32);
+        assert_eq!(r.shell.said.len(), 2, "{:?}", r.shell.said);
+        // the original ViceHook: its own tile at once
+        hook(|h| { h.vise = Vise { here: true, ..Vise::default() }; h.tiles.clear(); h.calls.clear() });
+        let mut r = Run::new();
+        r.step();
+        assert_eq!((count("vise add"), count("add"), hook(|h| h.vise.asked)), (0, 1, 0));
+    }
+
+    #[test]
+    fn vises_tile_opens_the_app_every_time_with_or_without_its_launch() {
+        hook(|h| h.vise.here = true);
+        let mut r = Run::on_vise();
+        r.step();
+        for (time, launch) in [(1, true), (2, false), (3, false), (4, true)] {
+            hook(|h| { (h.open, h.vise.focused) = (true, true); h.calls.clear(); });
+            r.press(0);
+            if launch { hook(|h| h.vise.launches = 1); }
+            r.press(A);
+            if launch { hook(|h| h.vise.launches = 2); } // the same press told again, and again
+            for _ in 0..20 { r.press(0); }
+            assert_eq!(hook(|h| (h.screen > 0, h.has_pad)), (true, true), "{time}");
+            let order = |h: &mut Hook| h.calls.iter().filter(|c| c.starts_with("show") || c.starts_with("claim")).cloned().collect::<Vec<_>>();
+            assert_eq!(hook(order), ["show 1", "claim true"], "{time}");
+            r.press(B);
+            r.press(0);
+            assert_eq!(hook(order), ["show 1", "claim true", "show 0", "claim false"], "{time}");
+            hook(|h| (h.open, h.vise.focused) = (false, false));
+            for _ in 0..10 { r.step(); }
+            assert!(!hook(|h| h.has_pad), "{time}");
+        }
+        assert!(hook(|h| h.pressed.is_empty()));
+        let opened: Vec<_> = r.shell.said.iter().filter(|l| l.contains("the app was opened")).map(|l| l.contains("VISE's launch")).collect();
+        assert_eq!(opened, [true, false, false, true], "{:?}", r.shell.said);
+    }
+
+    #[test]
+    fn the_app_is_closed_and_vises_tile_gone_before_the_script_ends() {
+        hook(|h| { h.vise = Vise { here: true, focused: true, keeps: 3, ..Vise::default() }; h.open = true; });
+        let c = Control::NEW;
+        c.wanted.store(true, Ordering::SeqCst);
+        let rounds = RefCell::new(0);
+        run_script(&c, shell_on_vise(), &|_| {
+            let mut n = rounds.borrow_mut();
+            *n += 1;
+            match *n {
+                5 => hook(|h| h.vise.launches = 1),
+                8 => { assert!(hook(|h| h.has_pad)); c.stop.store(true, Ordering::SeqCst); }
+                _ => {}
+            }
+        }, &|_| {});
+        assert_eq!(*rounds.borrow(), 11); // three times it was still there
+        assert_eq!(hook(|h| (h.vise.tile, h.screen, h.has_pad)), (false, 0, false));
+        assert_eq!(count("claim false"), 1);
+
+        // one that VISE never gives back: the script ends all the same, and says so
+        hook(|h| { h.vise = Vise { here: true, keeps: u32::MAX, ..Vise::default() }; });
+        let c = Control::NEW;
+        c.wanted.store(true, Ordering::SeqCst);
+        let (t0, out) = (Instant::now(), RefCell::new(Vec::new()));
+        run_script(&c, shell_on_vise(), &|_| { c.stop.store(true, Ordering::SeqCst); std::thread::sleep(Duration::from_millis(5)); }, &|l| out.borrow_mut().push(l));
+        assert!((1500..5000).contains(&t0.elapsed().as_millis()), "{:?}", t0.elapsed());
+        assert_eq!(out.borrow().iter().filter(|l| l.contains("could not be taken away")).count(), 1, "{out:?}");
     }
 
     // ---- its script
