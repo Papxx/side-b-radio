@@ -46,6 +46,13 @@ pub fn take_volume_steps() -> i32 {
 /// A press is waiting (link.rs then ticks at once).
 pub fn pending() -> bool { presses().iter().any(|(t, _)| crate::pad::fresh(*t)) }
 
+static COVER: Mutex<Option<(u64, Vec<u8>)>> = Mutex::new(None);
+fn cover_now() -> std::sync::MutexGuard<'static, Option<(u64, Vec<u8>)>> { COVER.lock().unwrap_or_else(|p| p.into_inner()) }
+/// art.rs: the song's cover from now on, 256x256 RGBA (None: it has none), with a number that tells covers apart.
+pub fn show_cover(cover: Option<(u64, Vec<u8>)>) { *cover_now() = cover; }
+pub fn cover_id() -> Option<u64> { cover_now().as_ref().map(|c| c.0) }
+pub fn cover() -> Option<(u64, Vec<u8>)> { cover_now().clone() }
+
 /// link.rs: what the app is to show from now on.
 pub fn show(now: Now) {
     let mut n = NOW.lock().unwrap_or_else(|p| p.into_inner());

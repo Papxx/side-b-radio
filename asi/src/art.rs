@@ -1,6 +1,7 @@
 //! The song's album cover as the wheel icon (`album_art = true` in vi_radio.toml; off by default). The media session
 //! gives Spotify's cover as a thumbnail stream; it is decoded, cropped to the middle square, scaled to 256x256 RGBA and
 //! handed to icon.rs, which shows it in place of the Spotify icon. A song with no cover shows the Spotify icon.
+//! The phone app (`phone_app = true`, phone.rs) gets it too, whether album_art is on or not.
 //!
 //! Spotify can update the thumbnail a moment after the title, so each song's cover is read at once and then several
 //! times in its first seconds (FETCH_AT). A read only decodes when the thumbnail's bytes differ from the last decoded
@@ -25,7 +26,8 @@ const MAX_SIDE: u32 = 8192;
 const SIDE: u32 = crate::icon::W as u32;
 
 pub struct Art {
-    on: bool,
+    on: bool,              // for the wheel icon
+    phone: bool,           // for the phone app (phone.rs)
     key: String,
     started: Option<Instant>,
     next: usize,           // the next FETCH_AT entry for this song
@@ -34,29 +36,42 @@ pub struct Art {
 }
 
 impl Art {
-    pub fn new(on: bool) -> Self {
+    pub fn new(on: bool, phone: bool) -> Self {
         if on { log("art: album_art = true: the wheel icon shows the song's album cover"); }
-        Art { on, key: String::new(), started: None, next: 0, last_err: String::new(), decoded: None }
+        Art { on, phone, key: String::new(), started: None, next: 0, last_err: String::new(), decoded: None }
     }
 
-    /// `album_art` changed while the game runs (settings.rs): on reads the current song's cover, off shows the Spotify icon.
-    pub fn set(&mut self, on: bool) {
-        self.on = on;
+    /// `album_art` (`on`) or `phone_app` changed while the game runs (settings.rs): on reads the current song's cover, off
+    /// shows the Spotify icon.
+    pub fn set(&mut self, on: bool, phone: bool) {
+        (self.on, self.phone) = (on, phone);
         self.key.clear(); // on: the next tick takes the playing song for a new one
         self.started = None;
         if !on && crate::icon::art_target().is_some() { crate::icon::show_art(None); }
+        if !phone { crate::phone::show_cover(None); }
     }
 
     /// A read is due now (the link loop wakes up for it). Only in the song's read window: a tick that never gets to
     /// tick() (Spotify closed) does not keep the loop awake after it.
     pub fn due(&self) -> bool {
-        self.on && self.started.is_some_and(|s| self.next < FETCH_AT.len() && s.elapsed() >= FETCH_AT[self.next]
+        (self.on || self.phone) && self.started.is_some_and(|s| self.next < FETCH_AT.len() && s.elapsed() >= FETCH_AT[self.next]
             && s.elapsed() < FETCH_AT[FETCH_AT.len() - 1] + Duration::from_secs(1))
+    }
+
+    /// The cover is where it is wanted. Compared with what the wheel shows or is about to (icon.rs): a cover it could not
+    /// make is asked for again.
+    fn has(&self, id: u64) -> bool {
+        (!self.on || crate::icon::art_target() == Some(id)) && (!self.phone || crate::phone::cover_id() == Some(id))
+    }
+    fn show(&self, cover: Option<(u64, Vec<u8>)>) {
+        let id = cover.as_ref().map(|c| c.0);
+        if self.phone && crate::phone::cover_id() != id { crate::phone::show_cover(cover.clone()); }
+        if self.on && crate::icon::art_target() != id { crate::icon::show_art(cover); }
     }
 
     /// Each link tick with the song's media properties (`key`: loud::key of the song).
     pub fn tick(&mut self, props: &Props, key: &str) {
-        if !self.on { return; }
+        if !self.on && !self.phone { return; }
         if key != self.key {
             self.key = key.to_string();
             self.started = Some(Instant::now());
@@ -68,13 +83,11 @@ impl Art {
         while self.next + 1 < FETCH_AT.len() && start.elapsed() >= FETCH_AT[self.next + 1] { self.next += 1; }
         let last = self.next + 1 == FETCH_AT.len();
         self.next += 1;
-        // compared with what the wheel shows or is about to (icon.rs): a cover it could not make is asked for again
-        let none = |last: bool| if last && crate::icon::art_target().is_some() { crate::icon::show_art(None); };
         let r = thumbnail(props).and_then(|t| match t {
             None => Ok(None),
             Some((raw, stream)) => {
-                // the same bytes as the last decode, and that cover on the wheel: nothing to do
-                if self.decoded.is_some_and(|(r, p)| r == raw && crate::icon::art_target() == Some(p)) { return Ok(Some(None)); }
+                // the same bytes as the last decode, and that cover shown: nothing to do
+                if self.decoded.is_some_and(|(r, p)| r == raw && self.has(p)) { return Ok(Some(None)); }
                 Ok(decode(&stream, true)?.map(|px| Some((raw, px))))
             }
         });
@@ -82,14 +95,14 @@ impl Art {
             Ok(Some(Some((raw, px)))) => {
                 let h = hash(&px);
                 self.decoded = Some((raw, h));
-                if crate::icon::art_target() != Some(h) { crate::icon::show_art(Some((h, px))); }
+                self.show(Some((h, px)));
             }
             Ok(Some(None)) => {}
-            Ok(None) => none(last),
+            Ok(None) => if last { self.show(None); },
             Err(e) => {
                 let s = format!("{e}");
                 if s != self.last_err { log(&format!("art: cover not read: {s}")); self.last_err = s; }
-                none(last);
+                if last { self.show(None); }
             }
         }
     }
@@ -210,16 +223,34 @@ mod tests {
 
     #[test]
     fn switched_while_a_song_plays() {
-        let mut a = Art::new(true);
+        let mut a = Art::new(true, false);
         a.key = "song".into();
         a.started = Some(Instant::now());
         a.next = 1;
         assert!({ a.next = 0; a.due() });
-        a.set(false);
+        a.set(false, false);
         assert!(!a.due());
         a.next = FETCH_AT.len();       // this song's reads are over
-        a.set(true);
+        a.set(true, false);
         assert_eq!((a.key.as_str(), a.on), ("", true)); // so the next tick takes it for a new song and reads its cover
+    }
+
+    #[test]
+    fn the_phone_app_gets_the_cover_without_album_art() {
+        let mut a = Art::new(false, true);
+        a.started = Some(Instant::now());
+        assert!(a.due());
+        let cover = Some((7, vec![1; 4]));
+        assert!(!a.has(7));
+        a.show(cover.clone());
+        assert!(a.has(7) && !a.has(8));
+        assert_eq!((crate::phone::cover(), crate::phone::cover_id(), crate::icon::art_target()), (cover.clone(), Some(7), None)); // not the wheel
+        a.show(None);
+        assert_eq!(crate::phone::cover(), None);
+        a.show(cover);
+        a.set(false, false);
+        assert!(!a.due());
+        assert_eq!(crate::phone::cover(), None);
     }
 
     #[test]

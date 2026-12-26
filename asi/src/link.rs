@@ -192,7 +192,7 @@ fn run() {
                        next_read: Instant::now(), last_early: 0,
                        last_carrier: f32::NAN.to_bits(), last_sid: 0x10000, pause_on_start: true, continuous: false, start_check: None,
                        was_playing: false, session: false, no_session_told: false, no_session_since: None, loud, local: None, local_until: None,
-                       art: crate::art::Art::new(set.album_art), diag: crate::diag::Diag::new(), set, pad_volume: None, watch: None,
+                       art: crate::art::Art::new(set.album_art, set.phone_app), diag: crate::diag::Diag::new(), set, pad_volume: None, watch: None,
                        foot: Foot::default(), look: Look::default() };
     if l.loud.is_on() { crate::files::start(l.loud.file_keys()); } // local files measured before they play
     l.pause_on_start = l.set.pause_on_start;
@@ -378,7 +378,7 @@ impl Link {
         let sound = |s: &Settings| (s.volume_db, s.bass_db, s.treble_db);
         if new.volume_db != self.set.volume_db { self.pad_volume = None; } // the file's new volume is the one to start from
         if sound(&new) != sound(&self.set) { set_sound(&new, self.pad_volume.unwrap_or(new.volume_db)); }
-        if new.album_art != self.set.album_art { self.art.set(new.album_art); }
+        if (new.album_art, new.phone_app) != (self.set.album_art, self.set.phone_app) { self.art.set(new.album_art, new.phone_app); }
         crate::pad::configure(new.controller_skip, new.volume_buttons());
         // what it does at the game's start is over: this is only whether Spotify is handed back playing
         self.pause_on_start = new.pause_on_start;
