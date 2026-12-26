@@ -172,7 +172,10 @@ fn run() {
         log(&format!("link: volume_db = {db:+.1}: the station plays {:.1} dB {} than the game's own stations", db.abs(),
             if db > 0.0 { "louder" } else { "quieter" }));
     }
-    if set.bass_db != 0.0 || set.treble_db != 0.0 { log(&format!("link: bass_db = {:+.1}, treble_db = {:+.1}", set.bass_db, set.treble_db)); }
+    if set.bass_db != 0.0 || set.treble_db != 0.0 {
+        log(&format!("link: bass_db = {:+.1}, treble_db = {:+.1} (eq_preset = {})", set.bass_db, set.treble_db, set.eq_preset));
+    }
+    if let Some(unknown) = set.unknown_preset() { log(&format!("link: {unknown}")); }
     set_sound(&set);
     let mut l = Link { vol: crate::inject::SpotifyVolume::new(), last_stats: Instant::now(), left_at: None, last_want: false,
                        last_playing: false, mgr: None, next_mgr_try: Instant::now(), ours_playing: false, last_state: String::new(),
@@ -358,6 +361,9 @@ impl Link {
         if !now.is_empty() { log(&format!("link: vi_radio.toml changed, taken over: {}", now.join(", "))); }
         if !later.is_empty() { log(&format!("link: vi_radio.toml changed, from the next game start on: {}", later.join(", "))); }
         if now.is_empty() && later.is_empty() { log("link: vi_radio.toml changed, but none of its settings"); }
+        if new.eq_preset != self.set.eq_preset {
+            if let Some(unknown) = new.unknown_preset() { log(&format!("link: {unknown}")); }
+        }
         let sound = |s: &Settings| (s.volume_db, s.bass_db, s.treble_db);
         if sound(&new) != sound(&self.set) { set_sound(&new); }
         if new.album_art != self.set.album_art { self.art.set(new.album_art); }

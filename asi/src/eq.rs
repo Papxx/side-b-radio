@@ -27,6 +27,15 @@ const TINY: f64 = 1e-15;
 /// Bass and treble go from -RANGE_DB to +RANGE_DB.
 pub const RANGE_DB: f32 = 12.0;
 
+/// vi_radio.toml `eq_preset`: name, bass and treble (dB). Chosen by rule of thumb, not measured.
+pub const PRESETS: [(&str, f32, f32); 7] = [("off", 0.0, 0.0), ("bass_boost", 6.0, 0.0), ("treble_boost", 0.0, 5.0), ("loudness", 5.0, 4.0),
+                                            ("warm", 3.0, -3.0), ("voice", -6.0, 3.0), ("night", -6.0, -3.0)];
+
+/// A preset's bass and treble; None: there is none of that name.
+pub fn preset(name: &str) -> Option<(f32, f32)> {
+    PRESETS.iter().find(|p| p.0 == name).map(|p| (p.1, p.2))
+}
+
 /// The gains asked for (dB, f32 bits), always finite and in range (set).
 static BASS_DB: AtomicU32 = AtomicU32::new(0);
 static TREBLE_DB: AtomicU32 = AtomicU32::new(0);
@@ -237,6 +246,19 @@ mod tests {
             c += *y as f64 * p.cos();
         }
         20.0 * (s.hypot(c) * 2.0 / SR / 0.25).log10()
+    }
+
+    #[test]
+    fn presets_are_found_by_name_and_need_no_clamping() {
+        assert_eq!(preset("off"), Some((0.0, 0.0)));
+        assert_eq!(preset("bass_boost"), Some((6.0, 0.0)));
+        assert_eq!(preset("night"), Some((-6.0, -3.0)));
+        assert_eq!((preset("rock"), preset("")), (None, None));
+        for (name, bass, treble) in PRESETS {
+            assert_eq!(preset(name), Some((bass, treble)), "{name}"); // no name twice
+            assert!(bass.abs() <= RANGE_DB && treble.abs() <= RANGE_DB, "{name}");
+            assert_eq!(name, name.to_ascii_lowercase()); // the settings are read in lower case
+        }
     }
 
     #[test]

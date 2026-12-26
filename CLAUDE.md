@@ -67,7 +67,7 @@ cargo test --release --locked
 | `link.rs` | Verbindung zu Spotify (Start, Pause, nächster Titel) und die meisten Einstellungen aus `vi_radio.toml` |
 | `settings.rs` | Liest die Einstellungen für `link.rs`; `live_settings`: Änderungen im laufenden Spiel übernehmen |
 | `inject.rs` | Spielt den Spotify-Ton über das Spiel ab; stellt Spotify selbst leise und wieder laut |
-| `eq.rs` | Bass und Höhen der Station (`bass_db`, `treble_db`), aufgerufen in `inject.rs` |
+| `eq.rs` | Bass und Höhen der Station (`bass_db`, `treble_db`) und die Presets (`eq_preset`), aufgerufen in `inject.rs` |
 | `beat.rs`, `dance.rs` | Nimmt den Spotify-Ton auf, misst das Tempo, steuert das Tanzen im Auto |
 | `loud.rs`, `files.rs` | Lautstärke lokaler Dateien messen und angleichen |
 | `pad.rs`, `hidpad.rs` | Controller-Tasten (Xbox über XInput; DualSense und DualShock 4 direkt) |

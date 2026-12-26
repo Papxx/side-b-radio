@@ -4,7 +4,7 @@
 //! Only the link thread looks at the file (LOOK_EVERY), never the game's audio thread. A changed text counts once two
 //! looks in a row read the same (a save caught half written is not taken), and a file that is missing or unreadable at
 //! the moment (editors save by replacing it) changes nothing. The mod never writes vi_radio.toml.
-use crate::eq::RANGE_DB;
+use crate::eq::{preset, PRESETS, RANGE_DB};
 use crate::link::{toml_bool, toml_num, toml_value, volume_db, VOLUME_DB};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -16,7 +16,8 @@ const AT_START: [&str; 4] = ["normalize_local_files", "local_files_lufs", "auto_
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub volume_db: f32,
-    pub bass_db: f32,
+    pub eq_preset: String,
+    pub bass_db: f32,   // the preset's, unless the file has its own
     pub treble_db: f32,
     pub album_art: bool,
     pub pause_on_start: bool,
@@ -30,11 +31,15 @@ pub struct Settings {
 impl Settings {
     pub fn parse(toml: &str) -> Settings {
         let on = |key: &str, default: bool| toml_bool(toml, key).unwrap_or(default);
-        let tone = |key: &str| toml_num(toml, key).map_or(0.0, |v| (v as f32).clamp(-RANGE_DB, RANGE_DB));
+        let name = toml_value(toml, "eq_preset").unwrap_or_default().replace(['"', '\''], "");
+        let eq_preset = if matches!(name.as_str(), "" | "false") { "off".to_string() } else { name };
+        let (bass, treble) = preset(&eq_preset).unwrap_or((0.0, 0.0));
+        let tone = |key: &str, preset: f32| toml_num(toml, key).map_or(preset, |v| (v as f32).clamp(-RANGE_DB, RANGE_DB));
         Settings {
             volume_db: volume_db(toml).unwrap_or(0.0),
-            bass_db: tone("bass_db"),
-            treble_db: tone("treble_db"),
+            eq_preset,
+            bass_db: tone("bass_db", bass),
+            treble_db: tone("treble_db", treble),
             album_art: on("album_art", false),
             pause_on_start: on("pause_on_start", true),
             continuous_playback: on("continuous_playback", false),
@@ -45,10 +50,17 @@ impl Settings {
         }
     }
 
+    /// What to log about an `eq_preset` that does not exist.
+    pub fn unknown_preset(&self) -> Option<String> {
+        if preset(&self.eq_preset).is_some() { return None; }
+        Some(format!("eq_preset = {} does not exist, so it changes nothing. There are: {}", self.eq_preset, PRESETS.map(|p| p.0).join(", ")))
+    }
+
     /// What is different in `new`: `key = value` for each setting taken over now, and the keys that wait for the next
     /// game start.
     pub fn changes(&self, new: &Settings) -> (Vec<String>, Vec<&'static str>) {
         let mut now = Vec::new();
+        if new.eq_preset != self.eq_preset { now.push(format!("eq_preset = {}", new.eq_preset)); }
         for (key, was, is) in [("volume_db", self.volume_db, new.volume_db), ("bass_db", self.bass_db, new.bass_db),
                                ("treble_db", self.treble_db, new.treble_db)] {
             if was != is { now.push(format!("{key} = {is}")); }
@@ -104,7 +116,7 @@ mod tests {
     #[test]
     fn defaults_are_the_originals() {
         let s = Settings::parse("");
-        assert_eq!(s, Settings { volume_db: 0.0, bass_db: 0.0, treble_db: 0.0, album_art: false, pause_on_start: true, continuous_playback: false,
+        assert_eq!(s, Settings { volume_db: 0.0, eq_preset: "off".into(), bass_db: 0.0, treble_db: 0.0, album_art: false, pause_on_start: true, continuous_playback: false,
                                  controller_skip: true, world_radios: false, live_settings: false, at_start: [const { None }; 4] });
         assert_eq!(Settings::parse("volume_db = loud\nbass_db = much\nalbum_art = maybe\n# live_settings = true"), s); // not understood: the default
     }
@@ -113,8 +125,8 @@ mod tests {
     fn every_setting_is_read() {
         let s = Settings::parse("volume_db = -3.5\nbass_db = 4\ntreble_db = -2.5\nalbum_art = true\npause_on_start = false\ncontinuous_playback = true\n\
                                  controller_skip = false\nworld_radios = true\nlive_settings = true\nauto_update = ask");
-        assert_eq!(s, Settings { volume_db: -3.5, bass_db: 4.0, treble_db: -2.5, album_art: true, pause_on_start: false,
-                                 continuous_playback: true, controller_skip: false,
+        assert_eq!(s, Settings { volume_db: -3.5, eq_preset: "off".into(), bass_db: 4.0, treble_db: -2.5, album_art: true,
+                                 pause_on_start: false, continuous_playback: true, controller_skip: false,
                                  world_radios: true, live_settings: true, at_start: [None, None, Some("ask".into()), None] });
     }
 
@@ -138,6 +150,37 @@ mod tests {
         let s = Settings::parse("bass_db = 40\ntreble_db = -40");
         assert_eq!((s.bass_db, s.treble_db), (crate::eq::RANGE_DB, -crate::eq::RANGE_DB));
         assert_eq!(Settings::parse("").changes(&s), (vec!["bass_db = 12".to_string(), "treble_db = -12".to_string()], vec![]));
+    }
+
+    #[test]
+    fn a_preset_sets_what_the_file_does_not() {
+        let sound = |toml: &str| { let s = Settings::parse(toml); (s.eq_preset, s.bass_db, s.treble_db) };
+        assert_eq!(sound("eq_preset = warm"), ("warm".into(), 3.0, -3.0));
+        assert_eq!(sound("EQ_Preset = \"Bass_Boost\"  # more"), ("bass_boost".into(), 6.0, 0.0));
+        assert_eq!(sound("eq_preset = 'night'"), ("night".into(), -6.0, -3.0));
+        // the file's own values win, wherever they stand, 0 too; one that is not a number does not
+        assert_eq!(sound("bass_db = 1\neq_preset = loudness"), ("loudness".into(), 1.0, 4.0));
+        assert_eq!(sound("eq_preset = loudness\ntreble_db = 0"), ("loudness".into(), 5.0, 0.0));
+        assert_eq!(sound("eq_preset = loudness\ntreble_db = high"), ("loudness".into(), 5.0, 4.0));
+        assert_eq!(sound("eq_preset = off\nbass_db = 2"), ("off".into(), 2.0, 0.0));
+        assert_eq!(sound("eq_preset = false"), ("off".into(), 0.0, 0.0));
+        assert_eq!(sound("eq_preset ="), ("off".into(), 0.0, 0.0));
+        assert_eq!(sound("eq_preset = rock"), ("rock".into(), 0.0, 0.0));
+    }
+
+    #[test]
+    fn an_unknown_preset_is_named_with_the_ones_there_are() {
+        for known in ["", "eq_preset = off", "eq_preset = voice"] { assert_eq!(Settings::parse(known).unknown_preset(), None); }
+        assert_eq!(Settings::parse("eq_preset = rock").unknown_preset().as_deref(),
+                   Some("eq_preset = rock does not exist, so it changes nothing. There are: off, bass_boost, treble_boost, loudness, warm, voice, night"));
+    }
+
+    #[test]
+    fn a_changed_preset_is_noticed() {
+        let (off, warm) = (Settings::parse(""), Settings::parse("eq_preset = warm"));
+        assert_eq!(off.changes(&warm).0, ["eq_preset = warm", "bass_db = 3", "treble_db = -3"]);
+        assert_eq!(warm.changes(&off).0, ["eq_preset = off", "bass_db = 0", "treble_db = 0"]);
+        assert_eq!(off.changes(&Settings::parse("eq_preset = rock")).0, ["eq_preset = rock"]);
     }
 
     #[test]
