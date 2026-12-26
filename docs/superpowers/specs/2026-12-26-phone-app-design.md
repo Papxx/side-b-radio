@@ -35,8 +35,10 @@ fern, solange die App offen ist (`holdGamePad`). Gelesen wird der Controller üb
 - Läuft im Radio ein anderer Sender, wartet die Musik und geht danach weiter. Wer sie dabei selbst startet, hört beides.
 - Schaltet man auf unsere Station, übernimmt sie den Titel und gibt ihn beim Verlassen spielend zurück.
 - Pause in der App hält auch die Station an, bis man weiterspielt oder den Sender verlässt.
-- Außerhalb pausiert (Spotify, Medientaste): vorbei, nichts startet sie von allein.
-- Beim Schließen des Spiels wird pausiert, was die App gestartet hat.
+- Außerhalb länger als 10 Sekunden pausiert (Spotify, Medientaste): vorbei, nichts startet sie von allein.
+- Beim Schließen des Spielfensters wird pausiert, was die App gestartet hat (`close.rs`). Beendet sich das Spiel selbst oder
+  stürzt es ab, läuft keine Zeile von uns mehr: Dann spielt Spotify weiter.
+- Wird `phone_app` beim Spielen ausgeschaltet, gelten diese Regeln nicht mehr; was gerade spielt, spielt weiter.
 
 ## Aufbau
 
@@ -50,8 +52,20 @@ fern, solange die App offen ist (`holdGamePad`). Gelesen wird der Controller üb
 
 Fehlt ViceHook oder eine Funktion, steht das einmal im Log und sonst ändert sich nichts. Die Mod lädt ViceHook nie selbst.
 
+## VISE
+
+VISE bringt ein eigenes ViceHook mit, das sich in drei Punkten anders verhält:
+
+- Es meldet das Öffnen unserer Kachel vermutlich nicht. Die App geht deshalb auch auf, wenn unsere Kachel ausgewählt ist und
+  A frisch gedrückt wird.
+- Es zeichnet die App als Fläche über das Spiel (`enable_overlay` muss an sein), nicht auf das Glas des Handys. Die Schrift ist
+  deshalb groß gewählt.
+- Name und Symbol der Kachel gibt es nur über VISEs eigene Schnittstelle für Mods (`vise.rs`). Ohne sie zeigt die Kachel einen
+  Code und das graue Bild.
+
 ## Offen bis zum Test im Spiel
 
-- Die Kachel zeigt zunächst das graue Platzhalter-Symbol des Spiels.
+- Ob die Kachel Name und Symbol zeigt und sich öffnen lässt, auch ein zweites Mal.
+- Ob die Fläche bei VISE genau auf dem Handy sitzt.
 - Ob das Spiel bei gehaltenen Tasten wirklich still bleibt, auch mit einem PlayStation-Controller.
 - Ob Titel und Cover auf dem kleinen Handy gut lesbar sind.

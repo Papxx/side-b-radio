@@ -33,6 +33,7 @@ mod foot;
 mod phone;
 mod phone_screen;
 mod vicehook;
+mod vise;
 pub mod artists;
 pub mod dance;
 pub mod beat;

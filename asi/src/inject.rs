@@ -1696,7 +1696,7 @@ pub(crate) fn pause_playing_spotify(limit: Duration) -> Option<bool> {
     })();
     match r {
         Ok(Some(paused)) => {
-            if paused { log(&format!("close: Spotify was still playing for the station; paused ({} ms)", t0.elapsed().as_millis())); }
+            if paused { log(&format!("close: Spotify was still playing for the game; paused ({} ms)", t0.elapsed().as_millis())); }
             Some(paused)
         }
         Ok(None) => { log(&format!("close: Spotify did not answer within {} ms; not paused", limit.as_millis())); None }

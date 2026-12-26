@@ -3,18 +3,24 @@
 //! does what they say.
 //! - Play in the app starts it, pause ends it. The station takes it over while it is on and hands it back playing.
 //! - It waits while the player's radio is on another station, unless it was started then.
-//! - Paused somewhere else (in Spotify, with a media key), it is over: nothing here starts it again.
+//! - Paused somewhere else (in Spotify, with a media key) for more than a moment, it is over: nothing here starts it
+//!   again.
 //! - With the station on, pause in the app holds the station's music until play is pressed or the station is left.
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 /// The player's radio is on another station, or no more, once it says so this long (getting out of a car it says so for a moment).
 const SETTLE: Duration = Duration::from_secs(1);
 /// Spotify may still say "playing" this long after it was paused; playing after that, someone else started it.
-const LAG: Duration = Duration::from_millis(1500);
-/// Not playing for this long (it takes a moment between two songs), it was paused somewhere else.
-const STOPPED: Duration = Duration::from_secs(3);
-/// The station left this long: what was held there is over.
-const AWAY: Duration = Duration::from_secs(5);
+const LAG: Duration = Duration::from_secs(3);
+/// Not playing for this long (between two songs, with slow internet or in a short pause it is less), it was paused
+/// somewhere else.
+const STOPPED: Duration = Duration::from_secs(10);
+/// Spotify not in Windows' media controls for this long: it was closed.
+const CLOSED: Duration = Duration::from_secs(3);
+/// The station left this long: what was held there is over. Longer than link.rs's GRACE: a Spotify that is held when the
+/// station is left has its volume back first.
+const AWAY: Duration = Duration::from_secs(6);
 
 /// What link.rs sees at a tick: our station is on, the player's radio is on another one, Spotify plays, Spotify plays on
 /// unheard after the station was left (link.rs GRACE), the game window is closing.
@@ -37,7 +43,11 @@ pub struct Foot {
     other: Option<(bool, Instant)>,  // Look::other, and since when
     stopped: Option<Instant>,
     away: Option<Instant>,           // the station is off since then
+    gone: Option<Instant>,           // Spotify is not there since then
 }
+
+/// Foot::on for close.rs: the game window is closing, and Spotify is to be paused though nothing is lowered.
+pub static ON: AtomicBool = AtomicBool::new(false);
 
 impl Foot {
     /// Music on foot was started and not ended (it may be waiting, or the station has it).
@@ -56,6 +66,7 @@ impl Foot {
     }
     pub fn tick(&mut self, l: &Look, at: Instant) -> Do {
         let past = |t: Instant, d: Duration| at.saturating_duration_since(t) >= d;
+        self.gone = None;
         if self.other.map(|o| o.0) != Some(l.other) { self.other = Some((l.other, at)); }
         let other = self.other.filter(|o| past(o.1, SETTLE)).map(|o| o.0); // None: not settled yet
         if l.station {
@@ -86,7 +97,13 @@ impl Foot {
         }
         Do::Nothing
     }
-    /// Spotify is not there any more.
+    /// The player wants music (a skip on the controller): the station's is no longer held.
+    pub fn release(&mut self) { self.held = None; }
+    /// Spotify is not in Windows' media controls at this tick.
+    pub fn gone(&mut self, at: Instant) {
+        if at.saturating_duration_since(*self.gone.get_or_insert(at)) >= CLOSED { self.end(); }
+    }
+    /// It is over (`phone_app` switched off).
     pub fn end(&mut self) { *self = Foot::default(); }
 }
 
@@ -149,17 +166,51 @@ mod tests {
         assert_eq!(g.run(1_500), []);
         g.look.playing = true;
         assert_eq!(g.run(1_000), []);
-        g.look.playing = false; // for good
-        assert_eq!(g.run(2_500), []);
-        assert!(g.foot.on());
+        g.look.playing = false; // slow internet, or paused with a media key for a moment
+        assert_eq!(g.run(9_000), []);
+        g.look.playing = true;
         assert_eq!(g.run(1_000), []);
+        assert!(g.foot.on());
+        g.look.playing = false; // for good
+        assert_eq!(g.run(9_000), []);
+        assert!(g.foot.on());
+        assert_eq!(g.run(2_000), []);
         assert!(!g.foot.on());
         // a Spotify that never starts: given up, not asked for ever
         let mut g = Game::new();
         g.deaf = true;
         assert_eq!(g.press(), Play);
-        assert_eq!(g.run(10_000), []);
+        assert_eq!(g.run(12_000), []);
         assert!(!g.foot.on());
+        // each press starts the waiting anew
+        g.press();
+        g.run(8_000);
+        g.press();
+        g.run(8_000);
+        assert!(g.foot.on());
+    }
+
+    #[test]
+    fn spotify_gone_for_a_moment_is_not_closed() {
+        let mut g = Game::new();
+        g.press();
+        g.run(1_000);
+        let gone = |g: &mut Game, ms: u64| for _ in 0..ms / 250 { g.at += Duration::from_millis(250); let at = g.at; g.foot.gone(at); };
+        gone(&mut g, 2_000);
+        g.run(250);
+        gone(&mut g, 2_000);
+        assert!(g.foot.on());
+        g.run(250);
+        gone(&mut g, 4_000);
+        assert!(!g.foot.on());
+        // also while it waits for another station
+        g.press();
+        g.look.other = true;
+        g.run(2_000);
+        g.look.other = true;
+        gone(&mut g, 4_000);
+        g.look = Look::default();
+        assert_eq!(g.run(5_000), []);
     }
 
     #[test]
@@ -210,6 +261,47 @@ mod tests {
     }
 
     #[test]
+    fn started_while_it_waits_it_is_not_started_twice() {
+        let mut g = Game::new();
+        g.press();
+        g.look.other = true;
+        assert_eq!(g.run(3_000), [Pause]);
+        assert_eq!(g.press(), Play);
+        g.look.other = false;
+        assert_eq!(g.run(5_000), []);
+    }
+
+    #[test]
+    fn a_spotify_slow_to_pause_still_comes_back() {
+        let mut g = Game::new();
+        g.press();
+        g.run(2_000);
+        g.deaf = true;
+        g.look.other = true;
+        assert_eq!(g.run(1_250), [Pause]);
+        assert_eq!(g.run(2_000), []); // it still says "playing"
+        g.deaf = false;
+        g.look.playing = false;
+        g.run(5_000);
+        g.look.other = false;
+        assert_eq!(g.run(5_000), [Play]);
+    }
+
+    #[test]
+    fn started_by_the_player_while_it_waits_it_is_not_started_again() {
+        let mut g = Game::new();
+        g.press();
+        g.look.other = true;
+        assert_eq!(g.run(3_000), [Pause]);
+        g.run(5_000);
+        g.look.playing = true; // on the PC
+        g.run(1_000);
+        g.look.playing = false; // and paused there again
+        g.look.other = false;
+        assert_eq!(g.run(5_000), []);
+    }
+
+    #[test]
     fn the_station_takes_it_over_and_gives_it_back() {
         let mut g = Game::new();
         g.press();
@@ -219,7 +311,9 @@ mod tests {
         assert!(g.foot.on());
         g.look.station = false; // left: it plays on, first unheard
         g.look.grace = true;
+        g.look.other = true; // to another station: first the hand-over, the pause after it
         assert_eq!(g.run(2_000), []);
+        g.look.other = false;
         g.look.grace = false;
         assert_eq!(g.run(60_000), []);
         assert!(g.foot.on());
@@ -234,6 +328,58 @@ mod tests {
     }
 
     #[test]
+    fn the_station_clears_what_was_before_it() {
+        let station = |g: &mut Game| {
+            g.look = Look { station: true, playing: true, ..Look::default() };
+            g.run(2_000);
+            g.look = Look { playing: true, ..Look::default() };
+        };
+        // playing over another station was for that time only
+        let mut g = Game::new();
+        g.look.other = true;
+        g.run(2_000);
+        g.press();
+        g.run(2_000);
+        station(&mut g);
+        g.look.other = true;
+        assert_eq!(g.run(3_000), [Pause]);
+        // Spotify's gap before the station does not count towards the one after it
+        let mut g = Game::new();
+        g.press();
+        g.look.playing = false;
+        g.run(8_000);
+        station(&mut g);
+        g.look.playing = false;
+        g.run(8_000);
+        assert!(g.foot.on());
+    }
+
+    #[test]
+    fn a_press_on_foot_is_not_held_and_one_on_the_station_keeps_it() {
+        let mut g = Game::new();
+        g.press();
+        g.press();
+        assert!(!g.foot.held()); // paused on foot: the station plays when it is tuned in
+        g.press();
+        g.look.station = true;
+        g.look.playing = false; // paused in Spotify
+        assert_eq!((g.press(), g.foot.on()), (Play, true));
+        g.foot.end();
+        assert!(!g.foot.on() && !g.foot.held());
+    }
+
+    #[test]
+    fn a_skip_on_the_controller_ends_the_hold() {
+        let mut g = Game::new();
+        g.look = Look { station: true, playing: true, ..Look::default() };
+        g.press();
+        g.run(2_000);
+        assert!(g.foot.held());
+        g.foot.release();
+        assert!(!g.foot.held());
+    }
+
+    #[test]
     fn pause_holds_the_stations_music() {
         let mut g = Game::new();
         g.look = Look { station: true, playing: true, ..Look::default() };
@@ -243,15 +389,18 @@ mod tests {
         assert_eq!(g.run(60_000), []);
         assert!(g.foot.held());
         g.look.station = false; // a short gap in the game's playing
-        g.run(3_000);
-        g.look.station = true;
-        g.run(1_000);
+        for _ in 0..2 {
+            g.look.station = false; // and another one
+            g.run(3_000);
+            g.look.station = true;
+            g.run(1_000);
+        }
         assert!(g.foot.held());
         assert_eq!(g.press(), Play);
         assert!(!g.foot.held() && !g.foot.on());
         g.press();
         g.look.station = false; // left for good: next time the station plays
-        g.run(6_000);
+        g.run(7_000);
         assert!(!g.foot.held());
         // music on foot, taken over by the station and paused there: over
         let mut g = Game::new();
@@ -267,7 +416,7 @@ mod tests {
         g.look = Look { station: true, playing: true, ..Look::default() };
         g.deaf = true; // it still says "playing" for a moment
         g.press();
-        g.run(1_250);
+        g.run(2_750);
         assert!(g.foot.held());
         g.look.playing = false;
         g.run(10_000);
