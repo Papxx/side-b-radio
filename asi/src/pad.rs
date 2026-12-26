@@ -17,8 +17,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 
 // XINPUT_GAMEPAD wButtons (hidpad.rs reports a DualSense or DualShock 4 in the same layout)
 pub(crate) const DPAD_LEFT: u16 = 0x0004;
+pub(crate) const LB: u16 = 0x0100;
+pub(crate) const RB: u16 = 0x0200;
+pub(crate) const A: u16 = 0x1000;
 pub(crate) const B: u16 = 0x2000;
 pub(crate) const X: u16 = 0x4000;
+pub(crate) const Y: u16 = 0x8000;
 /// A press waits this long for link.rs (a busy tick can take a moment); older ones are dropped, never acted on late.
 const FRESH: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
