@@ -12,7 +12,8 @@ pub enum Draw {
     Cover { x: f32, y: f32, w: f32, h: f32 },
 }
 
-const NAME: &str = "Spotify Radio";
+/// The app's name.
+pub fn app_name() -> String { format!("{} Radio", crate::player::get().name) }
 const MORE: char = '\u{2026}'; // the three dots
 /// No line on the phone has room for more characters: a longer text is not measured further.
 const LONGEST: usize = 200;
@@ -86,9 +87,9 @@ impl Page {
 /// (ViceHook's phone app example has them).
 pub fn name() -> Vec<Draw> {
     let mut p = Page::default();
-    let w = estimate(NAME, 33.0 / H) * W + 40.0;
+    let w = estimate(&app_name(), 33.0 / H) * W + 40.0;
     p.round((W - w) / 2.0, 866.0, w, 60.0, 12.0, 0x2A5CAADC);
-    p.text(NAME, MID, 873.0, 33.0, 0xFFFFFFFF, 1);
+    p.text(&app_name(), MID, 873.0, 33.0, 0xFFFFFFFF, 1);
     p.0
 }
 
@@ -104,7 +105,7 @@ pub fn screen(now: &Now, cover: bool, sony: bool, width: &dyn Fn(&str, f32) -> f
 
     let mut p = Page::default();
     p.rect(0.0, 0.0, W, H, BACK);
-    p.text(NAME, MID, 22.0, 34.0, GREY, 1);
+    p.text(&app_name(), MID, 22.0, 34.0, GREY, 1);
 
     // the cover, or a record
     let (y, side) = (76.0, 368.0);
@@ -120,7 +121,7 @@ pub fn screen(now: &Now, cover: bool, sony: bool, width: &dyn Fn(&str, f32) -> f
     // the song, in the middle of the room for a title of two lines and the artists
     let (lines, below) = if song { (two_lines(&title, &fits(44.0)), clean(&now.artists)) }
         else if now.spotify { (vec!["Nothing playing".into()], String::new()) }
-        else { (vec!["Spotify is not running".into()], "Start it on this PC".into()) };
+        else { (vec![format!("{} is not running", crate::player::get().name)], "Start it on this PC".into()) };
     let (top, end) = (450.0, 632.0);
     let mut at = (top + end - lines.len() as f32 * 60.0 - if below.is_empty() { 0.0 } else { 46.0 }) / 2.0;
     for l in &lines {

@@ -32,6 +32,7 @@ mod hints;
 mod foot;
 mod phone;
 mod phone_screen;
+mod player;
 mod vicehook;
 mod vise;
 pub mod artists;
@@ -327,6 +328,7 @@ fn start_up() -> u32 { unsafe {
         return 1;
     }
     INSTANCE = h; ACTIVE.store(true, Ordering::SeqCst);
+    if !player::get().is_spotify() { log(&format!("player: the station plays {0}; where this log says Spotify, it means {0}", player::get().name)); }
     // the game image, by its code. A process with none (a launcher that also loads .asi files) never gets past this and
     // is not counted as a start by the updater. A runtime's image module with other code for a minute: another build.
     let mut booted = false;
@@ -384,7 +386,7 @@ fn start_up() -> u32 { unsafe {
     if let Err(e) = silence::install(base, clone) { log(&format!("silence: {e}")); }
     // the station name, then the text lookup's hook that answers it (and the song names, step 4), then our wheel row
     // that hands its key out
-    setup::write_name(clone + setup::NAME_OFF, "Spotify");
+    setup::write_name(clone + setup::NAME_OFF, player::get().name);
     let (tbuf, abuf, sgen) = match songs::install(base, clone + setup::NAME_OFF) {
         Ok(x) => x,
         Err(e) => {

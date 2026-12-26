@@ -20,9 +20,8 @@
 use std::ffi::{c_char, c_void, CString};
 use std::sync::OnceLock;
 
-/// Our tile's internal name (the same name again is the same tile), and the text under it.
+/// Our tile's internal name (the same name again is the same tile). The text under it is phone_screen.rs's app_name().
 pub const NAME: &str = "side-b-radio";
-pub const LABEL: &str = "Spotify Radio";
 
 /// A status code of VISE's (sdk/include/vise.h, vise_status_t).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -138,7 +137,7 @@ pub fn connect() -> Option<Vise> {
 static ICON: OnceLock<Option<Vec<u8>>> = OnceLock::new();
 /// Our station picture for add(): decoded once. Waits for the decoder: on a thread of ours, never the game's.
 pub fn prepare() -> bool {
-    ICON.get_or_init(|| match crate::art::decode_icon(include_bytes!("../../assets/icon.png")) {
+    ICON.get_or_init(|| match crate::art::decode_icon(crate::player::get().icon()) {
         Ok(Some(px)) if px.len() == crate::icon::PIXELS => Some(px),
         Ok(_) => { crate::log("vise: the built-in picture is not usable"); None }
         Err(e) => { crate::log(&format!("vise: the built-in picture: {e}")); None }
@@ -272,6 +271,8 @@ mod tests {
     use super::*;
     use std::ffi::CStr;
     use std::mem::{offset_of, size_of};
+
+    const LABEL: &str = "Spotify Radio";
 
     /// A VISE of our own behind the table: it answers as told and writes down every call. Its address is the table's
     /// ctx, so each test has its own.
@@ -559,6 +560,7 @@ mod tests {
     #[test]
     fn names_vise_takes() {
         // docs/ui/phone.md: UTF-8 without control characters, up to 255 bytes; a claim's label up to 63
+        assert_eq!(crate::phone_screen::app_name(), LABEL);
         for s in [NAME, LABEL] { assert!(!s.is_empty() && s.len() <= 63 && !s.chars().any(|c| c.is_control())); }
     }
 

@@ -213,7 +213,7 @@ unsafe fn steer_view(view: usize, left: usize, record: usize) -> usize {
     if retarget_view(view, record) { record } else { left }
 }
 
-/// art.rs: show this cover (`hash` of its pixels; 256x256 RGBA8, PIXELS bytes) on the wheel, or the Spotify icon again
+/// art.rs: show this cover (`hash` of its pixels; 256x256 RGBA8, PIXELS bytes) on the wheel, or the station's icon again
 /// (None). keep() does it.
 pub fn show_art(cover: Option<(u64, Vec<u8>)>) {
     if cover.as_ref().is_some_and(|(_, p)| p.len() != PIXELS) { return; }
@@ -236,7 +236,7 @@ unsafe fn art(image: usize) {
     a.at = Some(Instant::now());
     let Some((hash, px)) = want else {
         a.shown = None;
-        if TEX.swap(icon, Ordering::SeqCst) != icon { log("icon: no cover: the Spotify icon again"); }
+        if TEX.swap(icon, Ordering::SeqCst) != icon { log("icon: no cover: the station's icon again"); }
         return;
     };
     a.uses += 1;
@@ -381,7 +381,7 @@ fn load_pixels(path: &std::path::Path) -> Result<Vec<u8>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
         Err(e) => log(&format!("icon: {}: {e}; using built-in icon", crate::log_path(path))),
     }
-    crate::art::decode_icon(include_bytes!("../../assets/icon.png"))
+    crate::art::decode_icon(crate::player::get().icon())
         .map_err(|e| format!("built-in icon: {e}"))?
         .ok_or_else(|| "built-in icon: no usable picture".to_string())
 }

@@ -158,7 +158,7 @@ struct ViseTile(crate::vise::Vise);
 impl Tile for ViseTile {
     fn add(&mut self) -> Result<(), Refused> {
         let Some(icon) = crate::vise::icon() else { return Err(Refused::Never("no picture".into())) };
-        match self.0.add(crate::vise::NAME, crate::vise::LABEL, icon) {
+        match self.0.add(crate::vise::NAME, &crate::phone_screen::app_name(), icon) {
             Ok(_) => Ok(()), // on the phone, or waiting for it to open
             Err(e) if e.later() => Err(Refused::Later),
             Err(e) => Err(Refused::Never(e.to_string())),

@@ -40,6 +40,7 @@ What is different here so far:
 * **The station's volume from the controller**: `controller_volume = hold` or `up_down` (off by default).
 * **What the buttons do, on the wheel**: `wheel_hints = true` (off by default).
 * **A Spotify app on the phone in the game**, also for music on foot: `phone_app = true` (off by default).
+* **Deezer instead of Spotify**: `player = deezer` (not tried in the game with this fork yet).
 * **Bass and treble** for the Spotify station: `bass_db` and `treble_db`, or a ready-made `eq_preset` (off by default: the
   original's sound).
 
@@ -146,6 +147,13 @@ of your own in the file wins over the preset's.
 | `warm` | +3 | -3 | Softer, less sharp |
 | `voice` | -6 | +3 | Podcasts and audiobooks |
 | `night` | -6 | -3 | Held back, little bass |
+
+**Deezer** (new in this fork): `player = deezer` in `vi_radio.toml` plays the Deezer desktop app instead of Spotify, from the
+next game start. The station is then called Deezer and has a record as its icon. Skipping, the volume, the song, the cover and
+the dancing work as with Spotify. The wheel shows the artists as Deezer names them, songs are as loud as Deezer plays them, and
+local files are not measured. It follows
+[SrCapuchino's pull request](https://github.com/c4k3ss/GTA-VI-Spotify-Radio/pull/16) for the original, which was tried in the
+game; this fork's version has not been yet.
 
 **Local files:** Spotify doesn't normalize them, so the DLL does. Soon after the game starts it reads Spotify's list of
 your local files and measures each file's loudness the way Spotify measures streamed songs (ITU-R BS.1770), in the
