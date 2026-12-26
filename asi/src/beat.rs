@@ -188,7 +188,7 @@ fn run() {
     unsafe { CoUninitialize(); }
 }
 
-/// The Spotify.exe whose parent is not a Spotify.exe (its tree holds the audio).
+/// The Spotify.exe (or the other player's, player.rs) whose parent is not one too (its tree holds the audio).
 fn spotify_root() -> Option<u32> {
     let mut procs: Vec<(u32, u32)> = Vec::new();
     unsafe {
@@ -199,7 +199,7 @@ fn spotify_root() -> Option<u32> {
         let mut ok = Process32FirstW(snap, &mut e) != 0;
         while ok {
             let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("Spotify.exe") {
+            if crate::player::get().is_exe(&String::from_utf16_lossy(&e.szExeFile[..n])) {
                 procs.push((e.th32ProcessID, e.th32ParentProcessID));
             }
             ok = Process32NextW(snap, &mut e) != 0;

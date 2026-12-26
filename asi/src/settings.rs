@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const LOOK_EVERY: Duration = Duration::from_millis(500);
-/// Read once at the game's start (link.rs run: Loud; update.rs): a change waits for the next one, and the log says so.
-const AT_START: [&str; 4] = ["normalize_local_files", "local_files_lufs", "auto_update", "auto_update_rc"];
+/// Read once at the game's start (link.rs run: Loud; update.rs; player.rs): a change waits for the next one, and the log says so.
+const AT_START: [&str; 5] = ["normalize_local_files", "local_files_lufs", "auto_update", "auto_update_rc", "player"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -29,7 +29,7 @@ pub struct Settings {
     pub phone_app: bool,
     pub world_radios: bool,
     pub live_settings: bool,
-    at_start: [Option<String>; 4], // the values of AT_START as written
+    at_start: [Option<String>; 5], // the values of AT_START as written
 }
 
 impl Settings {
@@ -153,10 +153,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn another_player_waits_for_the_next_start() {
+        let was = Settings::parse("volume_db = 2");
+        assert_eq!(was.changes(&Settings::parse("volume_db = 2\nplayer = deezer")), (vec![], vec!["player"]));
+    }
+
+    #[test]
     fn defaults_are_the_originals() {
         let s = Settings::parse("");
         assert_eq!(s, Settings { volume_db: 0.0, eq_preset: "off".into(), bass_db: 0.0, treble_db: 0.0, album_art: false, pause_on_start: true, continuous_playback: false,
-                                 controller_skip: true, controller_volume: "off".into(), wheel_hints: false, phone_app: false, world_radios: false, live_settings: false, at_start: [const { None }; 4] });
+                                 controller_skip: true, controller_volume: "off".into(), wheel_hints: false, phone_app: false, world_radios: false, live_settings: false, at_start: [const { None }; 5] });
         assert_eq!(Settings::parse("volume_db = loud\nbass_db = much\nalbum_art = maybe\n# live_settings = true"), s); // not understood: the default
     }
 
@@ -166,7 +172,7 @@ mod tests {
                                  controller_skip = false\nworld_radios = true\nlive_settings = true\nauto_update = ask");
         assert_eq!(s, Settings { volume_db: -3.5, eq_preset: "off".into(), bass_db: 4.0, treble_db: -2.5, album_art: true,
                                  pause_on_start: false, continuous_playback: true, controller_skip: false,
-                                 controller_volume: "off".into(), wheel_hints: false, phone_app: false, world_radios: true, live_settings: true, at_start: [None, None, Some("ask".into()), None] });
+                                 controller_volume: "off".into(), wheel_hints: false, phone_app: false, world_radios: true, live_settings: true, at_start: [None, None, Some("ask".into()), None, None] });
     }
 
     #[test]

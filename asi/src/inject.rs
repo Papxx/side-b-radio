@@ -543,7 +543,7 @@ pub fn stats() -> String {
 
 // ---- Spotify's own output (runs on the link thread; COM initialized there) ----
 
-fn vol_file() -> std::path::PathBuf { crate::our_dir().join("vi_radio_spotify_volume.txt") }
+fn vol_file() -> std::path::PathBuf { crate::our_dir().join(crate::player::get().file("volume")) }
 
 /// Tests: the process that is "Spotify" (0 = the real one), with silent streams, so the real one is left alone.
 #[cfg(test)]
@@ -563,7 +563,7 @@ pub(crate) fn spotify_pids() -> Vec<u32> {
         let mut ok = Process32FirstW(snap, &mut e) != 0;
         while ok {
             let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("Spotify.exe") { out.push(e.th32ProcessID); }
+            if crate::player::get().is_exe(&String::from_utf16_lossy(&e.szExeFile[..n])) { out.push(e.th32ProcessID); }
             ok = Process32NextW(snap, &mut e) != 0;
         }
         CloseHandle(snap);
@@ -608,7 +608,7 @@ pub struct SpotifyVolume {
     saved: Option<(f32, bool)>,
     restore_due: Option<Instant>,
     last_check: Option<Instant>,
-    /// when the devices still owed their volume (DEV_FILE) were last looked for
+    /// when the devices still owed their volume (dev_file) were last looked for
     last_settle: Option<Instant>,
     /// Spotify goes on playing on the PC when the game exits (link.rs: it was playing before the station took it and
     /// pause_on_start = false), else it is paused when the game window closes (close.rs); `written`: what the volume
@@ -842,7 +842,7 @@ impl Drop for FileLock {
     }
 }
 
-/// The volume file, vi_radio_spotify_volume.txt next to the DLL: one line, no line end,
+/// The volume file, vi_radio_spotify_volume.txt next to the DLL (another player has its own, player.rs): one line, no line end,
 /// "<volume>[ muted] pid=<game pid>[ handback]", fields separated by one space.
 /// - It is there only while Spotify is lowered by us: written (the whole file, over any old one) just before Spotify's
 ///   audio sessions are first set to V_LOW, deleted right after they are put back. A file with no game running means
@@ -861,7 +861,7 @@ impl Drop for FileLock {
 /// nothing can be set: Windows keeps the low volume for Spotify's next session, so the file stays until then.
 /// Files without a pid (older builds) are read too.
 ///
-/// The device file, vi_radio_spotify_devices.txt beside it (DEV_FILE): the output devices Spotify is lowered on, one per
+/// The device file, vi_radio_spotify_devices.txt beside it (dev_file): the output devices Spotify is lowered on, one per
 /// line, "<volume>[ muted]<tab><Windows' endpoint id>". Windows keeps an app's volume per device, so one that is gone
 /// when the volume goes back (a headset switched off, the sound moved to the TV) would stay at V_LOW for good. A device is
 /// written down before it is lowered and struck off only once a Spotify session on it was set back (or found raised by
@@ -1448,8 +1448,7 @@ fn plan(seen: &[Seen]) -> Vec<Act> {
 /// A device Spotify was lowered on, and what its volume there was (a line of the device file, see saved_line).
 #[derive(Clone, Debug, PartialEq)]
 struct Owed { dev: String, vol: f32, muted: bool }
-const DEV_FILE: &str = "vi_radio_spotify_devices.txt";
-fn dev_file() -> std::path::PathBuf { crate::our_dir().join(DEV_FILE) }
+fn dev_file() -> std::path::PathBuf { crate::our_dir().join(crate::player::get().file("devices")) }
 fn parse_devices(t: &str) -> Vec<Owed> {
     t.lines().filter_map(|l| {
         let (v, dev) = l.split_once('\t')?;
@@ -1686,7 +1685,7 @@ pub(crate) fn pause_playing_spotify(limit: Duration) -> Option<bool> {
         let sessions = op.GetResults()?.GetSessions()?;
         for i in 0..sessions.Size()? {
             let s = sessions.GetAt(i)?;
-            if !s.SourceAppUserModelId().map(|id| id.to_string().to_lowercase().contains("spotify")).unwrap_or(false) { continue; }
+            if !s.SourceAppUserModelId().map(|id| crate::player::get().is_session(&id.to_string())).unwrap_or(false) { continue; }
             if s.GetPlaybackInfo()?.PlaybackStatus()? != Status::Playing { return Ok(Some(false)); }
             let op = s.TryPauseAsync()?;
             if !done(&|| op.Status().map(|s| s.0)) { return Ok(None); }

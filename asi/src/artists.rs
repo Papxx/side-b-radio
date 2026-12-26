@@ -65,6 +65,7 @@ impl Artists {
 
     /// UI Automation is up (tried again a minute after a failure).
     fn ready(&mut self) -> bool {
+        if !crate::player::get().is_spotify() { return false; } // another player's window is never looked at
         if self.uia.is_some() { return true; }
         if self.init_failed.map(|t| t.elapsed() < Duration::from_secs(60)).unwrap_or(false) { return false; }
         match unsafe { init() } {
@@ -74,7 +75,7 @@ impl Artists {
     }
 
     /// Spotify's page can be read (false after UI Automation failed to start, until it starts).
-    pub fn available(&self) -> bool { self.uia.is_some() || self.init_failed.is_none() }
+    pub fn available(&self) -> bool { crate::player::get().is_spotify() && (self.uia.is_some() || self.init_failed.is_none()) }
 
     /// The song's artists, if Spotify shows `title` with `first` (the media session's artist) among its artists.
     /// `album` (the media session's) tells this song from the one read before it when both have the same title.

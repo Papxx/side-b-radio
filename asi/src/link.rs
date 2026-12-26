@@ -174,7 +174,8 @@ fn run() {
     let toml = crate::settings::read(&toml_path).unwrap_or_default();
     let set = Settings::parse(&toml);
     let lufs = toml_num(&toml, "local_files_lufs").filter(|v| (-30.0..=-5.0).contains(v)).unwrap_or(-14.0);
-    let loud = crate::loud::Loud::new(toml_bool(&toml, "normalize_local_files").unwrap_or(true), lufs);
+    // local files are Spotify's: its list of them, and as loud as it plays the rest
+    let loud = crate::loud::Loud::new(crate::player::get().is_spotify() && toml_bool(&toml, "normalize_local_files").unwrap_or(true), lufs);
     if set.volume_db != 0.0 {
         let db = set.volume_db;
         log(&format!("link: volume_db = {db:+.1}: the station plays {:.1} dB {} than the game's own stations", db.abs(),
@@ -471,7 +472,7 @@ impl Link {
         let sessions = mgr.GetSessions()?;
         for i in 0..sessions.Size()? {
             let s = sessions.GetAt(i)?;
-            if s.SourceAppUserModelId().map(|id| id.to_string().to_lowercase().contains("spotify")).unwrap_or(false) {
+            if s.SourceAppUserModelId().map(|id| crate::player::get().is_session(&id.to_string())).unwrap_or(false) {
                 s.TryPauseAsync()?.join()?;
                 self.ours_playing = false;
                 log("link: Spotify paused (unload)");
@@ -563,7 +564,7 @@ impl Link {
         let mut spotify: Option<Session> = None;
         for i in 0..sessions.Size()? {
             let s = sessions.GetAt(i)?;
-            if s.SourceAppUserModelId().map(|id| id.to_string().to_lowercase().contains("spotify")).unwrap_or(false) {
+            if s.SourceAppUserModelId().map(|id| crate::player::get().is_session(&id.to_string())).unwrap_or(false) {
                 spotify = Some(s); break;
             }
         }
@@ -669,7 +670,7 @@ impl Link {
             if raw != self.raw {
                 self.raw = raw;
                 self.all = None;
-                self.read_since = Some(Instant::now());
+                self.read_since = crate::player::get().is_spotify().then(Instant::now);
                 self.next_read = Instant::now();
                 self.local = None;
                 self.local_until = Some(Instant::now() + LOCAL_LOOK);
