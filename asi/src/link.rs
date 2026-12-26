@@ -164,7 +164,7 @@ fn run() {
     // Core Audio (inject.rs, Spotify's session volume) needs COM on this thread; WinRT works in the same MTA
     unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
     let toml_path = crate::our_dir().join("vi_radio.toml");
-    let toml = std::fs::read_to_string(&toml_path).unwrap_or_default();
+    let toml = crate::settings::read(&toml_path).unwrap_or_default();
     let set = Settings::parse(&toml);
     let lufs = toml_num(&toml, "local_files_lufs").filter(|v| (-30.0..=-5.0).contains(v)).unwrap_or(-14.0);
     let loud = crate::loud::Loud::new(toml_bool(&toml, "normalize_local_files").unwrap_or(true), lufs);

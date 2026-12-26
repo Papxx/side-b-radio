@@ -483,6 +483,7 @@ mod tests {
 
     #[test]
     fn transitions_and_finish() {
+        let _alone = crate::eq::SHARED_TEST.lock().unwrap_or_else(|p| p.into_inner()); // inject.rs's tests hear TARGET_DB
         let path = std::env::temp_dir().join(format!("vi_radio_loudness_test_{}.txt", std::process::id()));
         let mut l = Loud { kept: HashMap::new(), path: path.clone(), on: true, target: -14.0, cur: String::new(),
                            title: String::new(), known: None };

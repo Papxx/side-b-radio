@@ -2,8 +2,8 @@
 //! file is taken over while the game runs, instead of at the next game start.
 //!
 //! Only the link thread looks at the file (LOOK_EVERY), never the game's audio thread. A changed text counts once two
-//! looks in a row read the same (a save caught half written is not taken), and a file that is missing or unreadable at
-//! the moment (editors save by replacing it) changes nothing. The mod never writes vi_radio.toml.
+//! looks in a row read the same (a save caught half written is not taken), and a file that is missing, empty or
+//! unreadable at the moment (editors save by replacing it) changes nothing. The mod never writes vi_radio.toml.
 use crate::eq::{preset, PRESETS, RANGE_DB};
 use crate::link::{toml_bool, toml_num, toml_value, volume_db, VOLUME_DB};
 use crate::pad::VolumeButtons;
@@ -66,7 +66,7 @@ impl Settings {
         if VolumeButtons::parse(&self.controller_volume).is_none() {
             names.push(("controller_volume", &self.controller_volume, "off, lb_rb, y_a".into()));
         }
-        names.iter().map(|(key, is, all)| format!("{key} = {is} does not exist, so it changes nothing. There are: {all}")).collect()
+        names.iter().map(|(key, is, all)| format!("{key} = {is} does not exist and counts as off. There are: {all}")).collect()
     }
 
     /// What is different in `new`: `key = value` for each setting taken over now, and the keys that wait for the next
@@ -103,28 +103,37 @@ pub fn pressed_db(volume: f32, boost: f32, presses: i32) -> f32 {
     (station_db(volume, boost) + PRESS_DB * presses as f32).clamp(VOLUME_DB.0 as f32, VOLUME_DB.1 as f32 - boost)
 }
 
+/// vi_radio.toml's text, without the mark some editors put in front of UTF-8 (the first line would not be understood).
+pub fn read(path: &std::path::Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path).map(|t| t.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(t))
+}
+
 /// Looks at vi_radio.toml for `live_settings`.
 pub struct Watch {
     path: PathBuf,
     next: Instant,
     taken: String,         // the text the settings in use came from
     seen: Option<String>,  // another text, read once so far
+    not_text: bool,        // the file is there, but not as UTF-8 (logged once)
 }
 
 impl Watch {
-    pub fn new(path: PathBuf, taken: String) -> Watch { Watch { path, next: Instant::now() + LOOK_EVERY, taken, seen: None } }
+    pub fn new(path: PathBuf, taken: String) -> Watch { Watch { path, next: Instant::now() + LOOK_EVERY, taken, seen: None, not_text: false } }
 
     /// The file's new text, once, when it changed.
     pub fn poll(&mut self) -> Option<String> {
         if Instant::now() < self.next { return None; }
         self.next = Instant::now() + LOOK_EVERY;
-        let read = std::fs::read_to_string(&self.path).ok();
-        self.look(read)
+        let read = read(&self.path);
+        let not_text = matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::InvalidData);
+        if not_text && !self.not_text { crate::log("link: vi_radio.toml is not saved as UTF-8 text, so the settings stay as they were (Notepad: Save as, Encoding: UTF-8)"); }
+        self.not_text = not_text;
+        self.look(read.ok())
     }
 
     fn look(&mut self, read: Option<String>) -> Option<String> {
         let before = self.seen.take();
-        let text = read.filter(|t| *t != self.taken)?;
+        let text = read.filter(|t| !t.trim().is_empty() && *t != self.taken)?;
         if before.as_ref() == Some(&text) { self.taken = text.clone(); return Some(text); }
         self.seen = Some(text);
         None
@@ -194,7 +203,7 @@ mod tests {
     fn an_unknown_preset_is_named_with_the_ones_there_are() {
         for known in ["", "eq_preset = off", "eq_preset = voice"] { assert!(Settings::parse(known).unknown().is_empty()); }
         assert_eq!(Settings::parse("eq_preset = rock").unknown(),
-                   ["eq_preset = rock does not exist, so it changes nothing. There are: off, bass_boost, treble_boost, loudness, warm, voice, night"]);
+                   ["eq_preset = rock does not exist and counts as off. There are: off, bass_boost, treble_boost, loudness, warm, voice, night"]);
     }
 
     #[test]
@@ -214,7 +223,7 @@ mod tests {
         assert_eq!(read("controller_volume = LB_RB"), (VolumeButtons::LbRb, vec![]));
         assert_eq!(read("controller_volume = \"y_a\""), (VolumeButtons::YA, vec![]));
         assert_eq!(read("controller_volume = l1_r1"), (VolumeButtons::Off,
-                   vec!["controller_volume = l1_r1 does not exist, so it changes nothing. There are: off, lb_rb, y_a".to_string()]));
+                   vec!["controller_volume = l1_r1 does not exist and counts as off. There are: off, lb_rb, y_a".to_string()]));
         assert_eq!(Settings::parse("").changes(&Settings::parse("controller_volume = y_a")).0, ["controller_volume = y_a"]);
     }
 
@@ -252,6 +261,7 @@ mod tests {
         assert_eq!(w.look(t("volume_db = 5")), None);    // once
         assert_eq!(w.look(None), None);                  // replaced by an editor just now, or deleted: as it was
         assert_eq!(w.look(None), None);
+        assert_eq!((w.look(t("")), w.look(t("")), w.look(t(" \r\n")), w.look(t(" \r\n"))), (None, None, None, None)); // emptied: too
         assert_eq!(w.look(t("volume_db = 6")), None);
         assert_eq!(w.look(None), None);                  // gone in between: the two looks must follow each other
         assert_eq!(w.look(t("volume_db = 6")), None);
@@ -273,6 +283,16 @@ mod tests {
         assert_eq!(w.poll(), None);                      // not due yet
         w.next = Instant::now();
         assert_eq!(w.poll().as_deref(), Some("album_art = true"));
+        // Notepad's other encodings: with a BOM the first line counts too, UTF-16 changes nothing and is told once
+        let mut save = |bytes: &[u8]| {
+            std::fs::write(dir.join("vi_radio.toml"), bytes).unwrap();
+            let mut got = None;
+            for _ in 0..2 { w.next = Instant::now(); got = w.poll(); }
+            (got, w.not_text)
+        };
+        assert_eq!(save(b"\xef\xbb\xbflive_settings = true"), (Some("live_settings = true".to_string()), false));
+        assert_eq!(save(b"\xff\xfea\0"), (None, true));
+        assert_eq!(save(b"album_art = false"), (Some("album_art = false".to_string()), false));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

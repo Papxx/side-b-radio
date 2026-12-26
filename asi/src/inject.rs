@@ -88,7 +88,9 @@ static HOLD_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// Output gain (f32 bits), vi_inject_gain.
 static GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000);
 /// GAIN as the last block ended (build): a change while the station plays is ramped over one block.
-static GAIN_NOW: AtomicU32 = AtomicU32::new(0x3f80_0000);
+static GAIN_NOW: AtomicU32 = AtomicU32::new(NO_BLOCK);
+/// GAIN_NOW before the first block, which starts at GAIN itself (a NaN: no gain is that).
+const NO_BLOCK: u32 = u32::MAX;
 /// A local file's loudness gain as applied now (dB, f32 bits), ramping to loud::target_db().
 static NORM_DB: AtomicU32 = AtomicU32::new(0);
 /// Headroom of the carrier song last written over (f32 bits, NaN = none yet), for the log.
@@ -345,8 +347,12 @@ unsafe fn build(blk: &mut [f32; FRAMES * 3]) {
         let step = crate::loud::RAMP_DB_PER_S * FRAMES as f32 / SR as f32;
         let next = if want > cur { (cur + step).min(want) } else { (cur - step).max(want) };
         NORM_DB.store(next.to_bits(), Ordering::Relaxed);
-        let g = f(&GAIN);
-        let (g0, dg) = ramp(f(&GAIN_NOW), cur, g, next);
+        let mut g = f(&GAIN);
+        // bass or treble on their way down (eq.rs, slower than one block) still take their room: the volume follows
+        let boost = crate::eq::boost_now();
+        if boost > 0.0 { g = g.min(10f32.powf(crate::settings::station_db(f32::INFINITY, boost) / 20.0)); }
+        let was = GAIN_NOW.load(Ordering::Relaxed);
+        let (g0, dg) = ramp(if was == NO_BLOCK { g } else { f32::from_bits(was) }, cur, g, next);
         GAIN_NOW.store(g.to_bits(), Ordering::Relaxed);
         let (left, rest) = blk.split_at_mut(FRAMES);
         let (right, mono) = rest.split_at_mut(FRAMES);
@@ -881,36 +887,85 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use windows::Win32::Media::Audio::{ISimpleAudioVolume, ISimpleAudioVolume_Impl};
 
+    /// Builds `blocks` blocks from a constant level, left twice the right; returns them as left, right, mono samples.
+    fn play(left: f32, blocks: u32) -> Vec<[f32; 3]> {
+        use super::*;
+        for at in 0..NFR { for (c, v) in [(0, left), (1, left / 2.0)] { RING[2 * at + c].store(v.to_bits(), Ordering::Relaxed); } }
+        let mut blk = [0f32; FRAMES * 3];
+        (0..blocks).flat_map(|_| {
+            W.store(R.load(Ordering::Relaxed).wrapping_add(PREROLL), Ordering::Relaxed);
+            unsafe { build(&mut blk); }
+            (0..FRAMES).map(|k| [blk[k], blk[FRAMES + k], blk[2 * FRAMES + k]]).collect::<Vec<_>>()
+        }).collect()
+    }
+
+    /// Tests that build blocks use what the module and its helpers share: one at a time, left as found.
+    fn alone(test: impl FnOnce()) {
+        use super::*;
+        struct AsFound;
+        impl Drop for AsFound { // also after a test that failed
+            fn drop(&mut self) {
+                FEED.store(false, Ordering::Relaxed);
+                crate::eq::set(0.0, 0.0);
+                set_volume_db(0.0);
+                play(0.0, 1);
+                W.store(0, Ordering::Relaxed);
+                R.store(0, Ordering::Relaxed);
+            }
+        }
+        let _alone = crate::eq::SHARED_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        let _as_found = AsFound;
+        FEED.store(true, Ordering::Relaxed);
+        test();
+    }
+
     #[test]
     fn the_block_goes_through_the_equalizer() {
-        use super::*;
-        let _alone = crate::eq::SHARED_TEST.lock().unwrap_or_else(|p| p.into_inner());
-        // a constant level, left twice the right: the low shelf raises it by its full gain
-        for at in 0..NFR { for (c, v) in [(0, 0.2f32), (1, 0.1)] { RING[2 * at + c].store(v.to_bits(), Ordering::Relaxed); } }
-        let mut blk = [0f32; FRAMES * 3];
-        let mut play = |blocks: u32| {
-            for _ in 0..blocks {
-                W.store(R.load(Ordering::Relaxed).wrapping_add(PREROLL), Ordering::Relaxed);
-                unsafe { build(&mut blk); }
-            }
-            for k in 0..FRAMES { assert_eq!(blk[2 * FRAMES + k], (blk[k] + blk[FRAMES + k]) * 0.5); } // the mono copy too
-            (blk[FRAMES - 1], blk[2 * FRAMES - 1])
-        };
-        FEED.store(true, Ordering::Relaxed);
-        assert_eq!(play(2), (0.2, 0.1));                       // neutral: as captured
-        crate::eq::set(12.0, 0.0);
-        let (l, r) = play(200);
-        assert!((l / 0.2 - 3.981).abs() < 0.01 && (r / 0.1 - 3.981).abs() < 0.01, "{l} {r}");
-        FEED.store(false, Ordering::Relaxed);
-        assert_eq!(play(1), (0.0, 0.0));                       // nothing playing: silence, the filters' tail too
-        crate::eq::set(0.0, 0.0);
-        play(1);
-        FEED.store(true, Ordering::Relaxed);
-        assert_eq!(play(2), (0.2, 0.1));                       // and turned off meanwhile: neutral at once, no ramp
-        FEED.store(false, Ordering::Relaxed);
-        PRIMED.store(false, Ordering::Relaxed);
-        W.store(0, Ordering::Relaxed);
-        R.store(0, Ordering::Relaxed);
+        use super::FEED;
+        alone(|| {
+            let end = |blocks| {
+                let s = play(0.2, blocks);
+                assert!(s.iter().all(|[l, r, mono]| *mono == (l + r) * 0.5)); // the mono copy too
+                *s.last().unwrap()
+            };
+            assert_eq!(end(2)[..2], [0.2, 0.1]);          // neutral: as captured
+            crate::eq::set(6.0, 0.0);                     // the low shelf raises a constant level by its full gain
+            let [l, r, _] = end(200);
+            assert!((l / 0.2 - 1.995).abs() < 0.01 && (r / 0.1 - 1.995).abs() < 0.01, "{l} {r}");
+            FEED.store(false, Ordering::Relaxed);
+            assert_eq!(end(1), [0.0; 3]);                 // nothing playing: silence, the filters' tail too
+            crate::eq::set(0.0, 0.0);
+            end(1);
+            FEED.store(true, Ordering::Relaxed);
+            assert_eq!(play(0.2, 2)[0][..2], [0.2, 0.1]); // and turned off meanwhile: neutral at once, no ramp
+        });
+    }
+
+    #[test]
+    fn the_volume_waits_for_the_equalizer_to_come_down() {
+        use super::set_volume_db;
+        alone(|| {
+            // as link.rs sets it: +12 dB of bass leave the volume at -2 dB, without them it may go to +10
+            crate::eq::set(12.0, 0.0);
+            set_volume_db(-2.0);
+            play(0.1, 200);
+            crate::eq::set(0.0, 0.0);
+            set_volume_db(10.0);
+            let s = play(0.1, 60);
+            let top = s.iter().fold(0f32, |m, x| m.max(x[0]));
+            assert!(top < 0.1 * 3.1623 * 1.01, "{top}"); // never over the +10 dB both are held to
+            assert!((s.last().unwrap()[0] - 0.31623).abs() < 1e-4); // and there in the end
+        });
+    }
+
+    #[test]
+    fn the_first_block_starts_at_the_set_volume() {
+        use super::{set_volume_db, GAIN_NOW, NO_BLOCK};
+        alone(|| {
+            set_volume_db(-20.0);
+            GAIN_NOW.store(NO_BLOCK, Ordering::Relaxed);
+            assert!((play(0.5, 1)[0][0] - 0.05).abs() < 1e-6);
+        });
     }
 
     #[test]

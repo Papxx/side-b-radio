@@ -113,7 +113,8 @@ optional; the ones below are explained where they matter.
 
 **Changing settings while you play** (new in this fork): with `live_settings = true` in `vi_radio.toml` when the game
 starts, later changes to the file work about a second after you save it. `vi_radio.log` says what was taken over. The two
-settings for local files and the update settings still need a game start, and so does turning `live_settings` on.
+settings for local files and the update settings still need a game start, and so does turning `live_settings` on. Save the
+file as UTF-8 (Notepad's default).
 
 Keep Spotify's **Normalize volume** on (Settings > Playback, level *Normal*): songs then come out as loud as the
 game's. With normalization off everything plays louder.
@@ -160,8 +161,9 @@ with your keyboard's media keys (Next / Previous Track). The wheel follows. `con
 **Volume from the controller** (new in this fork): with `controller_volume = lb_rb` in `vi_radio.toml`, hold d-pad left (the
 radio wheel) and press **RB** to make the Spotify station louder or **LB** to make it quieter (R1 and L1 on a DualSense or
 DualShock 4), 2 dB per press. `controller_volume = y_a` uses **Y** and **A** instead (Triangle and Cross), in case the game
-uses the others itself. It works while the station plays, starts from `volume_db`, and lasts until the game closes;
-`vi_radio.log` shows the value, to put into `volume_db` if you want to keep it.
+uses the others itself. It works while the station plays, starts from `volume_db`, and lasts until the game closes (or
+until you save another `volume_db`, with `live_settings`). `vi_radio.log` shows the value, to put into `volume_db` if you
+want to keep it.
 
 **Spotify already playing when the game starts:** it is paused once the game world has loaded, so your music only
 plays through the station. To keep it playing on your PC instead, put `pause_on_start = false` in `vi_radio.toml`;

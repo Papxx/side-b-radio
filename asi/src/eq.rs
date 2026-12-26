@@ -64,6 +64,13 @@ pub fn boost_db() -> f32 {
     bass.max(treble).max(0.0)
 }
 
+/// The same for the gains applied right now, which ramp to those asked for (0 while someone else uses the equalizer).
+pub fn boost_now() -> f32 {
+    let mut boost = 0f32;
+    with_eq(|e| boost = e.db[0].max(e.db[1]).max(0.0));
+    boost
+}
+
 /// Run `f` on the shared equalizer, or return at once if someone else is using it.
 fn with_eq(f: impl FnOnce(&mut Eq)) {
     if BUSY.swap(true, Ordering::Acquire) { return; }

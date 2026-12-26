@@ -19,7 +19,7 @@ Die Werte sind nach Gehörregeln gewählt, nicht gemessen. Sie lassen sich an ei
 
 **Regeln**
 - Ein Preset setzt nur Bass und Höhen. Steht `bass_db` oder `treble_db` selbst in der Datei, gilt dieser Wert, auch 0.
-- Ein unbekannter Name ändert nichts; das Log nennt die möglichen Namen.
+- Ein unbekannter Name zählt als `off`; das Log nennt die möglichen Namen.
 - Die Regel gegen Übersteuern (Lautstärke und Anhebung zusammen höchstens +10 dB) gilt unverändert.
 
 **Ansätze:** (1) Presets aus den zwei vorhandenen Reglern: gewählt, weil nichts Neues in den Audio-Thread kommt.
