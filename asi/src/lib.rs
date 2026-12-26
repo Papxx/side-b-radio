@@ -40,6 +40,10 @@ pub mod close;
 pub mod pad;
 mod hidpad;
 
+/// This fork's name, and the release of the original it is built on (update both when taking over a newer one).
+pub const NAME: &str = "Side B Radio";
+pub const BASED_ON: &str = "GTA VI Spotify Radio v0.3.4 by c4k3ss";
+
 /// The game build every address in this DLL is for: the Xbox Series master build 1.0.2.1 (larp maps it as
 /// larp-image-b99f876b74d4a77f.dll; other runtimes as <runtime>-image-<hash>.dll). Its PE header says this; it is only
 /// logged (a runtime may edit the header). The build is told by its code: signature().
@@ -290,6 +294,9 @@ fn log_panics() {
     }));
 }
 
+/// The first line of the log. It names the fork, so a log posted somewhere is not taken for the original's.
+fn hello(dir: &std::path::Path) -> String { format!("{NAME} {} (a fork of {BASED_ON}): vi_radio loaded from {}", update::VERSION, log_path(dir)) }
+
 unsafe extern "system" fn main_thread(_: *mut core::ffi::c_void) -> u32 {
     log_panics();
     match std::panic::catch_unwind(|| start_up()) {
@@ -299,7 +306,7 @@ unsafe extern "system" fn main_thread(_: *mut core::ffi::c_void) -> u32 {
 }
 
 fn start_up() -> u32 { unsafe {
-    log(&format!("vi_radio loaded from {}", log_path(&our_dir())));
+    log(&hello(&our_dir()));
     // one active copy per game process
     let name: Vec<u16> = format!("Local\\vi_radio_{}", std::process::id()).encode_utf16().chain(Some(0)).collect();
     let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
@@ -472,6 +479,16 @@ mod live_signature {
             println!("{p}: size {size:#x} timestamp {:#x} signature {}/{} game={}", unsafe { super::pe_timestamp(base) }, sig.0, sig.1, super::is_game(sig));
             unsafe { FreeLibrary(h) };
         }
+    }
+}
+
+#[cfg(test)]
+mod hello_tests {
+    #[test]
+    fn the_log_says_it_is_the_fork() {
+        let l = super::hello(std::path::Path::new(r"D:\Games\mods"));
+        assert!(l.starts_with(&format!("Side B Radio {} ", env!("CARGO_PKG_VERSION"))), "{l}");
+        assert!(l.contains("fork of GTA VI Spotify Radio v0.3.4 by c4k3ss") && l.ends_with(r"loaded from D:\Games\mods"), "{l}");
     }
 }
 

@@ -1,5 +1,5 @@
-//! Self-update from the project's GitHub releases, for installed copies only (`vi_radio.asi` anywhere, or a DLL in a
-//! `mods` folder; not the `dev` build). Once per game start, when the DLL is loaded in the game (`launch`, on its own
+//! Self-update from this fork's GitHub releases (Papxx/side-b-radio, never the original's; off by default), for
+//! installed copies only (`vi_radio.asi` anywhere, or a DLL in a `mods` folder; not the `dev` build). Once per game start, when the DLL is loaded in the game (`launch`, on its own
 //! thread: nothing waits for it): ask GitHub for the latest release (and, with release candidates on, the newest
 //! one); if it is newer than this build, download its asset of this file's name (`vi_radio.asi` or
 //! `vi_radio.dll`, the same DLL; size and SHA-256 must match what GitHub reports for it, it must be an x64 DLL, and
@@ -18,9 +18,9 @@
 //! A launch check that did run turns the probation checks off for the rest of that session: an update it installed
 //! leaves the state of the next version, which they would take for stale and clear.
 //!
-//! `vi_radio.toml` next to the DLL (see Modes): `auto_update = on | ask | off` (stable releases; default on;
-//! `true` / `false` as before) and `auto_update_rc = off | on | ask` (release candidates; default off). `ask` shows
-//! a Yes / No box at launch; a Yes downloads it, and it loads at the next game start like any update.
+//! `vi_radio.toml` next to the DLL (see Modes): `auto_update = on | ask | off` (stable releases; default off in
+//! this fork, on in the original; `true` / `false` as before) and `auto_update_rc = off | on | ask` (release
+//! candidates; default off). `ask` shows a Yes / No box at launch; a Yes downloads it, and it loads at the next game start like any update.
 //!
 //! Not covered: the process dying between the two renames of a swap (microseconds) leaves only `<name>.old`
 //! (and `.new` / `.bad`): rename it back to `<name>` by hand.
@@ -33,21 +33,22 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::log;
+use crate::{log, NAME};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const API_HOST: &str = "api.github.com";
-const API_PATH: &str = "/repos/c4k3ss/GTA-VI-Spotify-Radio/releases/latest";
+const API_PATH: &str = "/repos/Papxx/side-b-radio/releases/latest";
 /// Newest first, prereleases included (drafts are not shown without a token). Ten is a few RCs and stables back.
-const API_LIST_PATH: &str = "/repos/c4k3ss/GTA-VI-Spotify-Radio/releases?per_page=10";
+const API_LIST_PATH: &str = "/repos/Papxx/side-b-radio/releases?per_page=10";
 const DL_HOST: &str = "github.com";
-/// Release assets are only fetched from a repository of this account: `/c4k3ss/<repo>/releases/download/<tag>/<asset>`.
+/// Release assets are only fetched from a repository of this account: `/Papxx/<repo>/releases/download/<tag>/<asset>`
+/// (not the original's, c4k3ss: its releases would replace this fork).
 /// Any repo name, so a renamed repository keeps updating: GitHub redirects the API paths above to it, and its release
 /// JSON then names the new download path.
-const DL_OWNER: &str = "/c4k3ss/";
+const DL_OWNER: &str = "/Papxx/";
 /// This repository's release downloads under its current name: `<DL_PREFIX><tag>/<asset>`.
 #[cfg(test)]
-const DL_PREFIX: &str = "/c4k3ss/GTA-VI-Spotify-Radio/releases/download/";
+const DL_PREFIX: &str = "/Papxx/side-b-radio/releases/download/";
 /// The release's copies of the DLL: `.asi` for .asi loaders, `.dll` for copies installed as vi_radio.dll (before 0.3).
 const ASSET_ASI: &str = "vi_radio.asi";
 const ASSET_DLL: &str = "vi_radio.dll";
@@ -90,7 +91,7 @@ fn file_name(me: &Path) -> String { me.file_name().map(|n| n.to_string_lossy().i
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Mode { Off, Ask, On }
 
-/// The update settings in `vi_radio.toml`: `auto_update` (stable releases, default on) and `auto_update_rc`
+/// The update settings in `vi_radio.toml`: `auto_update` (stable releases, default off) and `auto_update_rc`
 /// (release candidates, default off; never freer than `auto_update`, so `auto_update = off` turns all updates off).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Modes { stable: Mode, rc: Mode }
@@ -102,7 +103,7 @@ impl Modes {
             None => default,
             Some(v) => mode_of(&v).unwrap_or_else(|| { bad.push(format!("{key} = {v}")); default }),
         };
-        let stable = get("auto_update", Mode::On);
+        let stable = get("auto_update", Mode::Off);
         let rc = get("auto_update_rc", Mode::Off).min(stable);
         (Modes { stable, rc }, bad)
     }
@@ -364,7 +365,7 @@ fn check_now(dir: &Path, me: &Path, interactive: bool) {
     let (m, bad) = Modes::parse(&std::fs::read_to_string(dir.join("vi_radio.toml")).unwrap_or_default());
     for b in bad { log(&format!("update: `{b}` in vi_radio.toml is not on, ask or off; the default is used")); }
     if m.stable == Mode::Off {
-        log("update: auto_update = off in vi_radio.toml; not checking");
+        log(&format!("update: {VERSION}; auto_update is off (the default; vi_radio.toml turns it on); not checking"));
         return;
     }
     let st = match State::read(dir) {
@@ -427,7 +428,7 @@ fn release_of(v: &serde_json::Value, asset: &str) -> Result<Option<Release>, Str
     Ok(Some(Release { path, tag, size, sha256: sha256.to_ascii_lowercase(), rc }))
 }
 
-/// The download path of `url` when it is `https://github.com/c4k3ss/<repo>/releases/download/<tag>/<asset>` with a plain
+/// The download path of `url` when it is `https://github.com/Papxx/<repo>/releases/download/<tag>/<asset>` with a plain
 /// GitHub repo name (letters, digits, `-`, `_`, `.`; not `.` or `..`). None for anything else.
 fn asset_path(url: &str, tag: &str, asset: &str) -> Option<String> {
     let path = url.strip_prefix("https://")?.strip_prefix(DL_HOST)?;
@@ -591,7 +592,7 @@ fn shown(v: &str) -> String { format!("v{}", v.trim_start_matches('v')) }
 fn ask_user(dll: &Path, rel: &Release, current: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO};
     let rc = if rel.rc { "\n\nIt is a release candidate: a test version before the next release." } else { "" };
-    let text = format!("GTA VI Spotify Radio {} is out (you have {}).{rc}\n\nUpdate now? It is downloaded now and takes \
+    let text = format!("{NAME} {} is out (you have {}).{rc}\n\nUpdate now? It is downloaded now and takes \
                         effect the next time you start the game.", shown(&rel.tag), shown(current));
     message_box(dll, &text, MB_YESNO | MB_ICONQUESTION) == IDYES
 }
@@ -652,7 +653,7 @@ pub unsafe extern "system" fn vi_box(_hwnd: usize, _hinst: usize, cmd: *const u8
         ExitProcess(0); // without a watcher the box could outlive the game; do not panic across this FFI entry
     }
     let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let (text, caption) = (w(&text), w("GTA VI Spotify Radio"));
+    let (text, caption) = (w(&text), w(NAME));
     let r = MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), style | MB_TOPMOST | MB_SETFOREGROUND);
     ExitProcess(r as u32);
 }
@@ -773,7 +774,7 @@ mod tests {
 
     #[test]
     fn box_text_survives_the_command_line() {
-        let t = "GTA VI Spotify Radio v0.3.2-rc.2 is out (you have v0.3.2-rc.1).\n\nÜpdate \"now\"? 100% ✓";
+        let t = "Side B Radio v0.3.2-rc.2 is out (you have v0.3.2-rc.1).\n\nÜpdate \"now\"? 100% ✓";
         let h = hex(t);
         assert!(h.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(unhex(&h).as_deref(), Some(t));
@@ -789,13 +790,13 @@ mod tests {
         assert_eq!(modes("# settings\n  auto_update=false   # no updates\n"), m(Off, Off));
         assert_eq!(modes("AUTO_UPDATE = FALSE"), m(Off, Off));
         assert_eq!(modes("auto_update = true\n"), m(On, Off));
-        assert_eq!(modes("# auto_update = false\n"), m(On, Off));
-        // defaults: stable releases on, release candidates off
-        assert_eq!(modes(""), m(On, Off));
+        assert_eq!(modes("# auto_update = on\n"), m(Off, Off));
+        // defaults in this fork: no updates at all unless vi_radio.toml asks for them
+        assert_eq!(modes(""), m(Off, Off));
         assert_eq!(modes("auto_update = ask"), m(Ask, Off));
         assert_eq!(modes("auto_update = \"ask\""), m(Ask, Off));
         assert_eq!(modes("auto_update = 'off'"), m(Off, Off));
-        assert_eq!(modes("auto_update_rc = on"), m(On, On));
+        assert_eq!(modes("auto_update_rc = on"), m(Off, Off)); // not without auto_update
         assert_eq!(modes("auto_update_rc = ask\nauto_update = on"), m(On, Ask));
         // an RC goes by the stricter of the two: off turns everything off
         assert_eq!(modes("auto_update = ask\nauto_update_rc = on"), m(Ask, Ask));
@@ -803,10 +804,10 @@ mod tests {
         // the last line wins; a value it does not know keeps the default and is reported
         assert_eq!(modes("auto_update = off\nauto_update = on"), m(On, Off));
         let (got, bad) = Modes::parse("auto_update = maybe\nauto_update_rc = yes");
-        assert_eq!(got, m(On, Off));
+        assert_eq!(got, m(Off, Off));
         assert_eq!(bad, vec!["auto_update = maybe".to_string(), "auto_update_rc = yes".to_string()]);
         // another key that starts the same is another setting
-        assert_eq!(modes("auto_update_rc = on\nauto_updates = off"), m(On, On));
+        assert_eq!(modes("auto_update = on\nauto_update_rc = on\nauto_updates = off"), m(On, On));
     }
 
     fn rel(tag: &str, rc: bool) -> Release {
@@ -840,7 +841,7 @@ mod tests {
     fn list_entry(tag: &str, prerelease: bool, draft: bool, asset: &str) -> String {
         let d = format!("sha256:{}", "ab".repeat(32));
         format!(r#"{{"tag_name":"{tag}","prerelease":{prerelease},"draft":{draft},"assets":[{{"name":"vi_radio.asi",
-            "browser_download_url":"https://github.com/c4k3ss/GTA-VI-Spotify-Radio/releases/download/{tag}/{asset}","size":1,"digest":"{d}"}}]}}"#)
+            "browser_download_url":"https://github.com/Papxx/side-b-radio/releases/download/{tag}/{asset}","size":1,"digest":"{d}"}}]}}"#)
     }
 
     #[test]
@@ -857,7 +858,7 @@ mod tests {
         let (stable, rc) = parse_releases(list.as_bytes(), ASSET_ASI).unwrap();
         assert_eq!((stable.as_ref().map(|r| (r.tag.as_str(), r.rc)), rc.as_ref().map(|r| (r.tag.as_str(), r.rc))),
                    (Some(("v0.3.2", false)), Some(("v0.3.3-rc.1", true))));
-        assert_eq!(stable.unwrap().path, "/c4k3ss/GTA-VI-Spotify-Radio/releases/download/v0.3.2/vi_radio.asi");
+        assert_eq!(stable.unwrap().path, "/Papxx/side-b-radio/releases/download/v0.3.2/vi_radio.asi");
         // no .dll assets in it: nothing for a vi_radio.dll copy
         assert_eq!(parse_releases(list.as_bytes(), ASSET_DLL).unwrap(), (None, None));
         assert!(parse_releases(br#"{"message":"rate limited"}"#, ASSET_ASI).is_err());
@@ -883,13 +884,13 @@ mod tests {
     #[test]
     fn asset_of_each_kind() {
         let d = format!("sha256:{}", "ab".repeat(32));
-        let asi = release_json("v0.3.0", "https://github.com/c4k3ss/GTA-VI-Spotify-Radio/releases/download/v0.3.0/vi_radio.asi", &d);
+        let asi = release_json("v0.3.0", "https://github.com/Papxx/side-b-radio/releases/download/v0.3.0/vi_radio.asi", &d);
         // an .asi copy takes the .asi asset, a .dll copy the .dll one (absent here: no update for it)
         assert_eq!(parse_release(&asi, asset_for(Path::new(r"C:\g\plugins\vi_radio.asi"))).unwrap().unwrap().path,
-                   "/c4k3ss/GTA-VI-Spotify-Radio/releases/download/v0.3.0/vi_radio.asi");
+                   "/Papxx/side-b-radio/releases/download/v0.3.0/vi_radio.asi");
         assert!(parse_release(&asi, asset_for(Path::new(r"C:\g\Larp\mods\vi_radio.dll"))).unwrap().is_none());
         // the .asi asset's URL must name the .asi file
-        let wrong = format!(r#"{{"tag_name":"v0.3.0","assets":[{{"name":"vi_radio.asi","browser_download_url":"https://github.com/c4k3ss/GTA-VI-Spotify-Radio/releases/download/v0.3.0/vi_radio.dll","size":1,"digest":"{d}"}}]}}"#);
+        let wrong = format!(r#"{{"tag_name":"v0.3.0","assets":[{{"name":"vi_radio.asi","browser_download_url":"https://github.com/Papxx/side-b-radio/releases/download/v0.3.0/vi_radio.dll","size":1,"digest":"{d}"}}]}}"#);
         assert!(parse_release(wrong.as_bytes(), ASSET_ASI).is_err());
         assert_eq!(aside(Path::new(r"C:\g\vi_radio.asi"), "old"), Path::new(r"C:\g\vi_radio.asi.old"));
         assert!(is_asi(Path::new("x/VI_RADIO.ASI")) && !is_asi(Path::new("x/vi_radio.dll")));
@@ -914,49 +915,61 @@ mod tests {
     #[test]
     fn auto_update_rejects_prereleases_and_drafts() {
         let digest = format!("sha256:{}", "a".repeat(64));
-        let stable = release_json("v0.3.2", "https://github.com/c4k3ss/GTA-VI-Spotify-Radio/releases/download/v0.3.2/vi_radio.dll", &digest);
+        let stable = release_json("v0.3.2", "https://github.com/Papxx/side-b-radio/releases/download/v0.3.2/vi_radio.dll", &digest);
         assert!(parse_release_dll(&stable).unwrap().is_some());
         for field in ["prerelease", "draft"] {
             let mut json: serde_json::Value = serde_json::from_slice(&stable).unwrap();
             json[field] = true.into();
             assert!(parse_release_dll(&serde_json::to_vec(&json).unwrap()).unwrap().is_none());
         }
-        let rc = release_json("v0.3.2-rc.1", "https://github.com/c4k3ss/GTA-VI-Spotify-Radio/releases/download/v0.3.2-rc.1/vi_radio.dll", &digest);
+        let rc = release_json("v0.3.2-rc.1", "https://github.com/Papxx/side-b-radio/releases/download/v0.3.2-rc.1/vi_radio.dll", &digest);
         assert!(parse_release_dll(&rc).unwrap().is_none()); // reject RC tags even if GitHub's flag were missing
     }
 
     #[test]
     fn release_parsing() {
         let d = format!("sha256:{}", "ab".repeat(32));
-        let ok = parse_release_dll(&release_json("v0.2.0", "https://github.com/c4k3ss/GTA-VI-Spotify-Radio/releases/download/v0.2.0/vi_radio.dll", &d)).unwrap().unwrap();
-        assert_eq!(ok.path, "/c4k3ss/GTA-VI-Spotify-Radio/releases/download/v0.2.0/vi_radio.dll");
+        let ok = parse_release_dll(&release_json("v0.2.0", "https://github.com/Papxx/side-b-radio/releases/download/v0.2.0/vi_radio.dll", &d)).unwrap().unwrap();
+        assert_eq!(ok.path, "/Papxx/side-b-radio/releases/download/v0.2.0/vi_radio.dll");
         assert_eq!((ok.size, ok.sha256.len()), (448512, 64));
         // another repository, another tag, no digest, a broken digest: refused
         assert!(parse_release_dll(&release_json("v0.2.0", "https://github.com/someone/else/releases/download/v0.2.0/vi_radio.dll", &d)).is_err());
-        assert!(parse_release_dll(&release_json("v0.2.0", "https://github.com/c4k3ss/GTA-VI-Spotify-Radio/releases/download/v0.1.0/vi_radio.dll", &d)).is_err());
-        assert!(parse_release_dll(&release_json("v0.2.0", "https://github.com/c4k3ss/GTA-VI-Spotify-Radio/releases/download/v0.2.0/vi_radio.dll", "")).is_err());
-        assert!(parse_release_dll(&release_json("v0.2.0", "https://github.com/c4k3ss/GTA-VI-Spotify-Radio/releases/download/v0.2.0/vi_radio.dll", "sha256:zz")).is_err());
+        assert!(parse_release_dll(&release_json("v0.2.0", "https://github.com/Papxx/side-b-radio/releases/download/v0.1.0/vi_radio.dll", &d)).is_err());
+        assert!(parse_release_dll(&release_json("v0.2.0", "https://github.com/Papxx/side-b-radio/releases/download/v0.2.0/vi_radio.dll", "")).is_err());
+        assert!(parse_release_dll(&release_json("v0.2.0", "https://github.com/Papxx/side-b-radio/releases/download/v0.2.0/vi_radio.dll", "sha256:zz")).is_err());
         assert!(parse_release_dll(br#"{"tag_name":"v0.2.0","assets":[]}"#).unwrap().is_none());
         // a renamed repository of this account is followed (GitHub redirects the API to it, its JSON names the new path)
-        let renamed = release_json("v0.4.0", "https://github.com/c4k3ss/Some-New.Name_2/releases/download/v0.4.0/vi_radio.dll", &d);
-        assert_eq!(parse_release_dll(&renamed).unwrap().unwrap().path, "/c4k3ss/Some-New.Name_2/releases/download/v0.4.0/vi_radio.dll");
+        let renamed = release_json("v0.4.0", "https://github.com/Papxx/Some-New.Name_2/releases/download/v0.4.0/vi_radio.dll", &d);
+        assert_eq!(parse_release_dll(&renamed).unwrap().unwrap().path, "/Papxx/Some-New.Name_2/releases/download/v0.4.0/vi_radio.dll");
         // other accounts, path and host tricks, plain HTTP, extra query: never a release to fetch
-        for url in ["https://github.com/c4k3ssx/y/releases/download/v0.4.0/vi_radio.dll",
-                    "https://github.com/c4k3ss/../else/releases/download/v0.4.0/vi_radio.dll",
-                    "https://github.com/c4k3ss/./releases/download/v0.4.0/vi_radio.dll",
-                    "https://github.com/c4k3ss//releases/download/v0.4.0/vi_radio.dll",
-                    "https://github.com/c4k3ss/a/b/releases/download/v0.4.0/vi_radio.dll",
-                    "https://github.com/c4k3ss/x%2F..%2Fy/releases/download/v0.4.0/vi_radio.dll",
-                    "https://github.com.evil.example/c4k3ss/x/releases/download/v0.4.0/vi_radio.dll",
-                    "https://github.com@evil.example/c4k3ss/x/releases/download/v0.4.0/vi_radio.dll",
-                    "https://github.com:8443/c4k3ss/x/releases/download/v0.4.0/vi_radio.dll",
-                    "http://github.com/c4k3ss/x/releases/download/v0.4.0/vi_radio.dll",
-                    "https://github.com/c4k3ss/x/releases/download/v0.3.9/vi_radio.dll",
-                    "https://github.com/c4k3ss/x/releases/download/v0.4.0/vi_radio.dll?x=1"] {
+        for url in ["https://github.com/Papxxx/y/releases/download/v0.4.0/vi_radio.dll",
+                    "https://github.com/Papxx/../else/releases/download/v0.4.0/vi_radio.dll",
+                    "https://github.com/Papxx/./releases/download/v0.4.0/vi_radio.dll",
+                    "https://github.com/Papxx//releases/download/v0.4.0/vi_radio.dll",
+                    "https://github.com/Papxx/a/b/releases/download/v0.4.0/vi_radio.dll",
+                    "https://github.com/Papxx/x%2F..%2Fy/releases/download/v0.4.0/vi_radio.dll",
+                    "https://github.com.evil.example/Papxx/x/releases/download/v0.4.0/vi_radio.dll",
+                    "https://github.com@evil.example/Papxx/x/releases/download/v0.4.0/vi_radio.dll",
+                    "https://github.com:8443/Papxx/x/releases/download/v0.4.0/vi_radio.dll",
+                    "http://github.com/Papxx/x/releases/download/v0.4.0/vi_radio.dll",
+                    "https://github.com/Papxx/x/releases/download/v0.3.9/vi_radio.dll",
+                    "https://github.com/Papxx/x/releases/download/v0.4.0/vi_radio.dll?x=1"] {
             assert!(!matches!(parse_release_dll(&release_json("v0.4.0", url, &d)), Ok(Some(_))), "{url}");
         }
-        assert_eq!(asset_path("https://github.com/c4k3ss/x/releases/download/v0.4.0/vi_radio.dll?x=1", "v0.4.0", ASSET_DLL), None);
-        assert_eq!(asset_path(&format!("https://github.com/c4k3ss/{}/releases/download/v1.0.0/vi_radio.asi", "a".repeat(101)), "v1.0.0", ASSET_ASI), None);
+        assert_eq!(asset_path("https://github.com/Papxx/x/releases/download/v0.4.0/vi_radio.dll?x=1", "v0.4.0", ASSET_DLL), None);
+        assert_eq!(asset_path(&format!("https://github.com/Papxx/{}/releases/download/v1.0.0/vi_radio.asi", "a".repeat(101)), "v1.0.0", ASSET_ASI), None);
+    }
+
+    /// This is a fork: it must never put a release of the original in its own place, only this repository's.
+    #[test]
+    fn the_originals_releases_are_refused() {
+        let d = format!("sha256:{}", "ab".repeat(32));
+        for repo in ["c4k3ss/GTA-VI-Spotify-Radio", "c4k3ss/side-b-radio"] {
+            let url = format!("https://github.com/{repo}/releases/download/v9.9.9/vi_radio.asi");
+            assert!(parse_release(&release_json("v9.9.9", &url, &d), ASSET_ASI).is_err(), "{url}");
+        }
+        for path in [API_PATH, API_LIST_PATH] { assert!(path.starts_with("/repos/Papxx/side-b-radio/releases"), "{path}"); }
+        assert!(DL_PREFIX.starts_with(DL_OWNER));
     }
 
     fn fake_dll(n: usize) -> Vec<u8> {
