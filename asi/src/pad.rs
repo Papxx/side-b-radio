@@ -293,7 +293,7 @@ fn run() {
         }
         let scan = Instant::now() >= next_scan;
         if scan { next_scan = Instant::now() + SCAN; }
-        let front = game_in_front();
+        let front = game_in_front() && !crate::phone::OPEN.load(Ordering::SeqCst); // the phone app has the same buttons
         if let Some((_, get)) = xi {
             for i in 0..4 {
                 if !connected[i] && !scan { continue; }
