@@ -1,12 +1,12 @@
 name: Tested on a runtime (layer)
-description: Tell us how the mod runs on your runtime, working or not. Reports fill the README's Tested Layers table.
+description: Tell us how Side B Radio runs on your runtime, working or not.
 title: "[Tested on] "
 labels: ["tested-on"]
 body:
   - type: markdown
     attributes:
       value: |
-        Only larp is tested here, so every report helps: a working run as much as a broken one. Reports go in the [Tested Layers](https://github.com/c4k3ss/GTA-VI-Spotify-Radio#tested-layers) table. The first report for a runtime, or for a new version of one, gets a row there with your GitHub name and a link to your report.
+        This is for Side B Radio, the fork: a working run helps as much as a broken one. The first line of its `vi_radio.log` says Side B Radio; if yours doesn't, you are running the original mod.
   - type: input
     id: runtime
     attributes:
@@ -19,8 +19,8 @@ body:
     id: mod-version
     attributes:
       label: Mod version
-      description: The release you installed, or the version in the `update:` line of `vi_radio.log`.
-      placeholder: "v0.3.1"
+      description: The release you installed, or the version in the first line of `vi_radio.log`.
+      placeholder: "v1.0.0"
     validations:
       required: true
   - type: dropdown
@@ -52,12 +52,12 @@ body:
       options:
         - label: "The Spotify station shows on the radio wheel"
         - label: "Music plays through the car radio, and Spotify itself goes quiet on the PC"
-        - label: "With world_radios = true: a radio in the world tuned to Spotify plays it (v0.3.2-rc.3 and later)"
+        - label: "With world_radios = true: a radio in the world tuned to Spotify plays it"
         - label: "Tuning away or switching the radio off pauses Spotify"
         - label: "The song title and artists show on the wheel"
         - label: "The character's in-car dance follows the beat"
-        - label: "Controller skip: hold d-pad left, B = next song, X = previous (v0.3.2-rc.1 and later)"
-        - label: "DualSense skip: hold d-pad left, Circle = next song, Square = previous (v0.3.2-rc.2 and later)"
+        - label: "Controller skip: hold d-pad left, B = next song, X = previous"
+        - label: "DualSense skip: hold d-pad left, Circle = next song, Square = previous"
         - label: "Album cover as the station icon (`album_art = true`)"
   - type: textarea
     id: notes

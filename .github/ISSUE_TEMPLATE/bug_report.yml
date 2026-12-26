@@ -6,13 +6,15 @@ body:
   - type: markdown
     attributes:
       value: |
+        This is for Side B Radio, the fork. The first line of its `vi_radio.log` says so; if yours doesn't, you are running the original mod.
+
         Thanks for reporting. The most useful part is `vi_radio.log`: it sits next to `vi_radio.asi` (for larp, in `Larp\mods\`) and says what the mod did.
   - type: input
     id: mod-version
     attributes:
       label: Mod version
-      description: The release you installed, or the version in the `update:` line of `vi_radio.log`.
-      placeholder: "v0.3.1"
+      description: The release you installed, or the version in the first line of `vi_radio.log`.
+      placeholder: "v1.0.0"
     validations:
       required: true
   - type: input

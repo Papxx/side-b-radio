@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Question, or need help getting it running?
-    url: https://github.com/c4k3ss/GTA-VI-Spotify-Radio/discussions/categories/q-a
-    about: Ask in Discussions (Q&A). Issues are for bugs and test reports.
+  - name: The original mod (GTA VI Spotify Radio by c4k3ss)
+    url: https://github.com/c4k3ss/GTA-VI-Spotify-Radio
+    about: Side B Radio is a fork of it. Problems with Side B Radio belong here; please don't report them to the original.
