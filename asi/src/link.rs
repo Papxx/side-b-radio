@@ -20,7 +20,7 @@
 //! Unload: tools/inject.py calls vi_link_stop first, which waits until the thread has fully exited; DLL code must not
 //! be running on any thread when FreeLibrary unmaps it.
 use crate::game::*;
-use crate::settings::{station_db, Settings};
+use crate::settings::{pressed_db, station_db, Settings};
 use crate::{log, songs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -135,6 +135,7 @@ struct Link {
     art: crate::art::Art,           // the album cover as the wheel icon (vi_radio.toml album_art, default off)
     diag: crate::diag::Diag,        // issue #11's diagnostics (logging only)
     set: Settings,                  // vi_radio.toml as in use now
+    pad_volume: Option<f32>,        // the station's volume (dB) as set with the controller; None = volume_db
     watch: Option<crate::settings::Watch>, // live_settings: looks for changes in it
 }
 
@@ -175,8 +176,8 @@ fn run() {
     if set.bass_db != 0.0 || set.treble_db != 0.0 {
         log(&format!("link: bass_db = {:+.1}, treble_db = {:+.1} (eq_preset = {})", set.bass_db, set.treble_db, set.eq_preset));
     }
-    if let Some(unknown) = set.unknown_preset() { log(&format!("link: {unknown}")); }
-    set_sound(&set);
+    for u in set.unknown() { log(&format!("link: {u}")); }
+    set_sound(&set, set.volume_db);
     let mut l = Link { vol: crate::inject::SpotifyVolume::new(), last_stats: Instant::now(), left_at: None, last_want: false,
                        last_playing: false, mgr: None, next_mgr_try: Instant::now(), ours_playing: false, last_state: String::new(),
                        last_song: (String::new(), String::new()), last_err: String::new(),
@@ -184,14 +185,14 @@ fn run() {
                        next_read: Instant::now(), last_early: 0,
                        last_carrier: f32::NAN.to_bits(), last_sid: 0x10000, pause_on_start: true, continuous: false, start_check: None,
                        was_playing: false, session: false, no_session_told: false, no_session_since: None, loud, local: None, local_until: None,
-                       art: crate::art::Art::new(set.album_art), diag: crate::diag::Diag::new(), set, watch: None };
+                       art: crate::art::Art::new(set.album_art), diag: crate::diag::Diag::new(), set, pad_volume: None, watch: None };
     if l.loud.is_on() { crate::files::start(l.loud.file_keys()); } // local files measured before they play
     l.pause_on_start = l.set.pause_on_start;
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log("link: pause_on_start = false: Spotify playing outside the game is left alone"); }
     l.continuous = l.set.continuous_playback;
     if l.continuous { log("link: continuous_playback = true: once the station has played, Spotify plays on (unheard) while you are away from it"); }
     if !l.set.controller_skip { log("link: controller_skip = false: no skipping from the controller"); }
-    crate::pad::configure(l.set.controller_skip, crate::pad::VolumeButtons::Off);
+    crate::pad::configure(l.set.controller_skip, l.set.volume_buttons());
     let world = l.set.world_radios;
     WORLD_RADIOS.store(world, Ordering::Relaxed);
     log(if world { "link: world_radios = true: radios in the world tuned to the station play Spotify too" }
@@ -216,6 +217,7 @@ fn run() {
             std::thread::sleep(Duration::from_millis(50));
             #[cfg(feature = "dev")] crate::rec::drain();
             crate::songs::report();
+            l.volume_presses(); // here, not in tick(): each press is heard at once, without a look at Spotify
             if want_now() != l.last_want || l.read_due() || l.art.due() || crate::pad::pending() { break; }
         }
     }
@@ -236,11 +238,11 @@ fn run() {
     unsafe { windows::Win32::System::Com::CoUninitialize(); }
 }
 
-/// The station's volume, bass and treble as set (inject.rs and eq.rs ramp to them).
-fn set_sound(s: &Settings) {
+/// The station's volume (`volume` dB), bass and treble (inject.rs and eq.rs ramp to them).
+fn set_sound(s: &Settings, volume: f32) {
     crate::eq::set(s.bass_db, s.treble_db);
-    let db = station_db(s.volume_db, crate::eq::boost_db());
-    if db != s.volume_db { log(&format!("link: with this much bass or treble the station plays at {db:+.1} dB instead of {:+.1}, or loud songs would clip", s.volume_db)); }
+    let db = station_db(volume, crate::eq::boost_db());
+    if db != volume { log(&format!("link: with this much bass or treble the station plays at {db:+.1} dB instead of {:+.1}, or loud songs would clip", volume)); }
     crate::inject::set_volume_db(db);
 }
 
@@ -362,19 +364,29 @@ impl Link {
         if !now.is_empty() { log(&format!("link: vi_radio.toml changed, taken over: {}", now.join(", "))); }
         if !later.is_empty() { log(&format!("link: vi_radio.toml changed, from the next game start on: {}", later.join(", "))); }
         if now.is_empty() && later.is_empty() { log("link: vi_radio.toml changed, but none of its settings"); }
-        if new.eq_preset != self.set.eq_preset {
-            if let Some(unknown) = new.unknown_preset() { log(&format!("link: {unknown}")); }
-        }
+        for u in new.unknown().iter().filter(|u| !self.set.unknown().contains(u)) { log(&format!("link: {u}")); }
         let sound = |s: &Settings| (s.volume_db, s.bass_db, s.treble_db);
-        if sound(&new) != sound(&self.set) { set_sound(&new); }
+        if new.volume_db != self.set.volume_db { self.pad_volume = None; } // the file's new volume is the one to start from
+        if sound(&new) != sound(&self.set) { set_sound(&new, self.pad_volume.unwrap_or(new.volume_db)); }
         if new.album_art != self.set.album_art { self.art.set(new.album_art); }
-        crate::pad::configure(new.controller_skip, crate::pad::VolumeButtons::Off);
+        crate::pad::configure(new.controller_skip, new.volume_buttons());
         // what it does at the game's start is over: this is only whether Spotify is handed back playing
         self.pause_on_start = new.pause_on_start;
         self.continuous = new.continuous_playback;
         WORLD_RADIOS.store(new.world_radios, Ordering::Relaxed);
         if !new.live_settings { self.watch = None; }
         self.set = new;
+    }
+
+    /// controller_volume: louder or quieter while our station plays, until the game closes (vi_radio.toml is never written).
+    /// A press at any other time is dropped.
+    fn volume_presses(&mut self) {
+        let presses = crate::pad::take_volume_steps();
+        if presses == 0 || !want_now() { return; }
+        let db = pressed_db(self.pad_volume.unwrap_or(self.set.volume_db), crate::eq::boost_db(), presses);
+        self.pad_volume = Some(db);
+        set_sound(&self.set, db);
+        log(&format!("pad: the station's volume is now {db:+.1} dB (volume_db = {db} in vi_radio.toml would keep it)"));
     }
 
     /// Publish metadata before artwork or accessibility lookups can stall this tick; enrich artists later.

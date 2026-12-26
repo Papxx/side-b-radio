@@ -6,6 +6,7 @@
 //! the moment (editors save by replacing it) changes nothing. The mod never writes vi_radio.toml.
 use crate::eq::{preset, PRESETS, RANGE_DB};
 use crate::link::{toml_bool, toml_num, toml_value, volume_db, VOLUME_DB};
+use crate::pad::VolumeButtons;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,7 @@ pub struct Settings {
     pub pause_on_start: bool,
     pub continuous_playback: bool,
     pub controller_skip: bool,
+    pub controller_volume: String,
     pub world_radios: bool,
     pub live_settings: bool,
     at_start: [Option<String>; 4], // the values of AT_START as written
@@ -31,8 +33,11 @@ pub struct Settings {
 impl Settings {
     pub fn parse(toml: &str) -> Settings {
         let on = |key: &str, default: bool| toml_bool(toml, key).unwrap_or(default);
-        let name = toml_value(toml, "eq_preset").unwrap_or_default().replace(['"', '\''], "");
-        let eq_preset = if matches!(name.as_str(), "" | "false") { "off".to_string() } else { name };
+        let name = |key: &str| match toml_value(toml, key).unwrap_or_default().replace(['"', '\''], "") {
+            v if matches!(v.as_str(), "" | "false") => "off".to_string(),
+            v => v,
+        };
+        let eq_preset = name("eq_preset");
         let (bass, treble) = preset(&eq_preset).unwrap_or((0.0, 0.0));
         let tone = |key: &str, preset: f32| toml_num(toml, key).map_or(preset, |v| (v as f32).clamp(-RANGE_DB, RANGE_DB));
         Settings {
@@ -44,23 +49,33 @@ impl Settings {
             pause_on_start: on("pause_on_start", true),
             continuous_playback: on("continuous_playback", false),
             controller_skip: on("controller_skip", true),
+            controller_volume: name("controller_volume"),
             world_radios: on("world_radios", false),
             live_settings: on("live_settings", false),
             at_start: AT_START.map(|key| toml_value(toml, key)),
         }
     }
 
-    /// What to log about an `eq_preset` that does not exist.
-    pub fn unknown_preset(&self) -> Option<String> {
-        if preset(&self.eq_preset).is_some() { return None; }
-        Some(format!("eq_preset = {} does not exist, so it changes nothing. There are: {}", self.eq_preset, PRESETS.map(|p| p.0).join(", ")))
+    /// The controller's volume buttons.
+    pub fn volume_buttons(&self) -> VolumeButtons { VolumeButtons::parse(&self.controller_volume).unwrap_or(VolumeButtons::Off) }
+
+    /// What to log about names that do not exist.
+    pub fn unknown(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        if preset(&self.eq_preset).is_none() { names.push(("eq_preset", &self.eq_preset, PRESETS.map(|p| p.0).join(", "))); }
+        if VolumeButtons::parse(&self.controller_volume).is_none() {
+            names.push(("controller_volume", &self.controller_volume, "off, lb_rb, y_a".into()));
+        }
+        names.iter().map(|(key, is, all)| format!("{key} = {is} does not exist, so it changes nothing. There are: {all}")).collect()
     }
 
     /// What is different in `new`: `key = value` for each setting taken over now, and the keys that wait for the next
     /// game start.
     pub fn changes(&self, new: &Settings) -> (Vec<String>, Vec<&'static str>) {
         let mut now = Vec::new();
-        if new.eq_preset != self.eq_preset { now.push(format!("eq_preset = {}", new.eq_preset)); }
+        for (key, was, is) in [("eq_preset", &self.eq_preset, &new.eq_preset), ("controller_volume", &self.controller_volume, &new.controller_volume)] {
+            if was != is { now.push(format!("{key} = {is}")); }
+        }
         for (key, was, is) in [("volume_db", self.volume_db, new.volume_db), ("bass_db", self.bass_db, new.bass_db),
                                ("treble_db", self.treble_db, new.treble_db)] {
             if was != is { now.push(format!("{key} = {is}")); }
@@ -80,6 +95,13 @@ impl Settings {
 /// From about VOLUME_DB's top on, the loudest songs clip (link.rs); that room is for both together, so past it the volume
 /// gives way.
 pub fn station_db(volume: f32, boost: f32) -> f32 { volume.min(VOLUME_DB.1 as f32 - boost) }
+
+/// One press of the controller's volume buttons (dB).
+const PRESS_DB: f32 = 2.0;
+/// The station's volume (dB) after `presses` of them (louder positive), from the volume it really plays at now.
+pub fn pressed_db(volume: f32, boost: f32, presses: i32) -> f32 {
+    (station_db(volume, boost) + PRESS_DB * presses as f32).clamp(VOLUME_DB.0 as f32, VOLUME_DB.1 as f32 - boost)
+}
 
 /// Looks at vi_radio.toml for `live_settings`.
 pub struct Watch {
@@ -117,7 +139,7 @@ mod tests {
     fn defaults_are_the_originals() {
         let s = Settings::parse("");
         assert_eq!(s, Settings { volume_db: 0.0, eq_preset: "off".into(), bass_db: 0.0, treble_db: 0.0, album_art: false, pause_on_start: true, continuous_playback: false,
-                                 controller_skip: true, world_radios: false, live_settings: false, at_start: [const { None }; 4] });
+                                 controller_skip: true, controller_volume: "off".into(), world_radios: false, live_settings: false, at_start: [const { None }; 4] });
         assert_eq!(Settings::parse("volume_db = loud\nbass_db = much\nalbum_art = maybe\n# live_settings = true"), s); // not understood: the default
     }
 
@@ -127,7 +149,7 @@ mod tests {
                                  controller_skip = false\nworld_radios = true\nlive_settings = true\nauto_update = ask");
         assert_eq!(s, Settings { volume_db: -3.5, eq_preset: "off".into(), bass_db: 4.0, treble_db: -2.5, album_art: true,
                                  pause_on_start: false, continuous_playback: true, controller_skip: false,
-                                 world_radios: true, live_settings: true, at_start: [None, None, Some("ask".into()), None] });
+                                 controller_volume: "off".into(), world_radios: true, live_settings: true, at_start: [None, None, Some("ask".into()), None] });
     }
 
     #[test]
@@ -170,9 +192,9 @@ mod tests {
 
     #[test]
     fn an_unknown_preset_is_named_with_the_ones_there_are() {
-        for known in ["", "eq_preset = off", "eq_preset = voice"] { assert_eq!(Settings::parse(known).unknown_preset(), None); }
-        assert_eq!(Settings::parse("eq_preset = rock").unknown_preset().as_deref(),
-                   Some("eq_preset = rock does not exist, so it changes nothing. There are: off, bass_boost, treble_boost, loudness, warm, voice, night"));
+        for known in ["", "eq_preset = off", "eq_preset = voice"] { assert!(Settings::parse(known).unknown().is_empty()); }
+        assert_eq!(Settings::parse("eq_preset = rock").unknown(),
+                   ["eq_preset = rock does not exist, so it changes nothing. There are: off, bass_boost, treble_boost, loudness, warm, voice, night"]);
     }
 
     #[test]
@@ -181,6 +203,31 @@ mod tests {
         assert_eq!(off.changes(&warm).0, ["eq_preset = warm", "bass_db = 3", "treble_db = -3"]);
         assert_eq!(warm.changes(&off).0, ["eq_preset = off", "bass_db = 0", "treble_db = 0"]);
         assert_eq!(off.changes(&Settings::parse("eq_preset = rock")).0, ["eq_preset = rock"]);
+    }
+
+    #[test]
+    fn the_controllers_volume_buttons_are_off_unless_chosen() {
+        let read = |toml: &str| { let s = Settings::parse(toml); (s.volume_buttons(), s.unknown()) };
+        for off in ["", "controller_volume = off", "controller_volume = false", "controller_volume ="] {
+            assert_eq!(read(off), (VolumeButtons::Off, vec![]), "{off}");
+        }
+        assert_eq!(read("controller_volume = LB_RB"), (VolumeButtons::LbRb, vec![]));
+        assert_eq!(read("controller_volume = \"y_a\""), (VolumeButtons::YA, vec![]));
+        assert_eq!(read("controller_volume = l1_r1"), (VolumeButtons::Off,
+                   vec!["controller_volume = l1_r1 does not exist, so it changes nothing. There are: off, lb_rb, y_a".to_string()]));
+        assert_eq!(Settings::parse("").changes(&Settings::parse("controller_volume = y_a")).0, ["controller_volume = y_a"]);
+    }
+
+    #[test]
+    fn each_press_is_2_db_within_the_range() {
+        assert_eq!(pressed_db(0.0, 0.0, 1), 2.0);
+        assert_eq!(pressed_db(-3.0, 0.0, -2), -7.0);
+        assert_eq!(pressed_db(9.0, 0.0, 1), 10.0);
+        assert_eq!(pressed_db(-19.0, 0.0, -3), -20.0);
+        // the equalizer takes from the room at the top (station_db): no presses into the void there
+        assert_eq!(pressed_db(0.0, 6.0, 3), 4.0);
+        assert_eq!(pressed_db(10.0, 6.0, -1), 2.0); // it played at 4, not at 10
+        assert_eq!(pressed_db(10.0, 6.0, 1), 4.0);
     }
 
     #[test]

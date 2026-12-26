@@ -37,6 +37,7 @@ What is different here so far:
   what it is based on.
 * **Settings without a restart**: `live_settings = true` takes changes in `vi_radio.toml` over while the game runs (off by
   default).
+* **The station's volume from the controller**: `controller_volume = lb_rb` or `y_a` (off by default).
 * **Bass and treble** for the Spotify station: `bass_db` and `treble_db`, or a ready-made `eq_preset` (off by default: the
   original's sound).
 
@@ -156,6 +157,12 @@ go back, while the radio plays the Spotify station (**Circle** and **Square** on
 with your keyboard's media keys (Next / Previous Track). The wheel follows. `controller_skip = false` in
 `vi_radio.toml` turns the controller buttons off.
 
+**Volume from the controller** (new in this fork): with `controller_volume = lb_rb` in `vi_radio.toml`, hold d-pad left (the
+radio wheel) and press **RB** to make the Spotify station louder or **LB** to make it quieter (R1 and L1 on a DualSense or
+DualShock 4), 2 dB per press. `controller_volume = y_a` uses **Y** and **A** instead (Triangle and Cross), in case the game
+uses the others itself. It works while the station plays, starts from `volume_db`, and lasts until the game closes;
+`vi_radio.log` shows the value, to put into `volume_db` if you want to keep it.
+
 **Spotify already playing when the game starts:** it is paused once the game world has loaded, so your music only
 plays through the station. To keep it playing on your PC instead, put `pause_on_start = false` in `vi_radio.toml`;
 the station then takes it over while you listen and gives it back playing when you tune away.
@@ -246,9 +253,9 @@ maintained and tested by [vantajem](https://github.com/c4k3ss/GTA-VI-Spotify-Rad
   each file once, with Windows' own decoders at background priority, to measure its loudness. Nothing is written to
   them.
 * **Your controller**, read-only: while the game window is in front it reads the buttons through XInput (Windows'
-  controller API) to see d-pad left + X / B. A DualSense or DualShock 4 is not an XInput device, so when no
-  XInput controller is connected it opens that pad's HID device (shared, read-only, USB or Bluetooth) and reads
-  its input reports for d-pad left + Circle / Square. Nothing is sent to the controller.
+  controller API) to see d-pad left + X / B, and with `controller_volume` also RB / LB or Y / A. A DualSense or DualShock 4
+  is not an XInput device, so when no XInput controller is connected it opens that pad's HID device (shared, read-only,
+  USB or Bluetooth) and reads the same buttons from its input reports. Nothing is sent to the controller.
 * **Spotify's mute**: muting Spotify in the volume mixer would silence it in the game too, so it is unmuted while the
   station plays and muted again afterwards.
 * **The internet, for updates only, and only if you turn them on**: with `auto_update = on` or `ask` in `vi_radio.toml`, it
