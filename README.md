@@ -33,7 +33,12 @@ the original.
 What is different here so far:
 
 * **Updates are off by default**, and only ever come from this repository, never from the original's.
-* **The log names the fork**: the first line of `vi_radio.log` says Side B Radio, its version, and what it is based on.
+* **The log names the fork**: each game start in `vi_radio.log` begins with a line that says Side B Radio, its version, and
+  what it is based on.
+* **Settings without a restart**: `live_settings = true` takes changes in `vi_radio.toml` over while the game runs (off by
+  default).
+* **Bass and treble** for the Spotify station: `bass_db` and `treble_db`, or a ready-made `eq_preset` (off by default: the
+  original's sound).
 
 The files keep their names (`vi_radio.asi`, `vi_radio.toml`, `vi_radio.log`), so existing settings keep working. That also
 means it **replaces** the original: never put both into folders your game loads .asi files from.
@@ -105,6 +110,10 @@ start; raise it in Windows' volume mixer meanwhile.
 Settings go in a `vi_radio.toml` text file next to `vi_radio.asi`, one per line, e.g. `album_art = true`. All are
 optional; the ones below are explained where they matter.
 
+**Changing settings while you play** (new in this fork): with `live_settings = true` in `vi_radio.toml` when the game
+starts, later changes to the file work about a second after you save it. `vi_radio.log` says what was taken over. The two
+settings for local files and the update settings still need a game start, and so does turning `live_settings` on.
+
 Keep Spotify's **Normalize volume** on (Settings > Playback, level *Normal*): songs then come out as loud as the
 game's. With normalization off everything plays louder.
 
@@ -115,6 +124,24 @@ mixer turn the game and the station down together, and the mod handles Spotify's
 **Station volume:** the station plays as loud as the game's own stations (-14 LUFS). To change that for the Spotify
 station alone, put `volume_db = 4` in `vi_radio.toml` for 4 dB louder (about -10 LUFS), or a negative number for
 quieter. It goes from -20 to +10; much louder than that, the loudest songs would clip.
+
+**Bass and treble** (new in this fork): `bass_db = 4` and `treble_db = -2` in `vi_radio.toml` make the station's bass louder
+and its treble quieter, each from -12 to +12 (0, the default, leaves the sound untouched). Only the Spotify station
+changes, not the game's own stations and not Spotify on your PC. Raising them takes from the same room as `volume_db`:
+volume and the larger of the two together go up to +10 dB, beyond that the station is turned down as a whole.
+
+**Equalizer presets** (new in this fork): `eq_preset = bass_boost` sets bass and treble for you. A `bass_db` or `treble_db`
+of your own in the file wins over the preset's.
+
+| `eq_preset` | Bass | Treble | |
+| --- | --- | --- | --- |
+| `off` | 0 | 0 | The default |
+| `bass_boost` | +6 | 0 | More punch |
+| `treble_boost` | 0 | +5 | Brighter |
+| `loudness` | +5 | +4 | Fuller at low volume |
+| `warm` | +3 | -3 | Softer, less sharp |
+| `voice` | -6 | +3 | Podcasts and audiobooks |
+| `night` | -6 | -3 | Held back, little bass |
 
 **Local files:** Spotify doesn't normalize them, so the DLL does. Soon after the game starts it reads Spotify's list of
 your local files and measures each file's loudness the way Spotify measures streamed songs (ITU-R BS.1770), in the

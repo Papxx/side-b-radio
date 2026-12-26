@@ -769,7 +769,11 @@ mod tests {
         assert!(parse_version("0.3.2-rc.1").is_some());
     }
 
-    fn modes(toml: &str) -> Modes { Modes::parse(toml).0 }
+    fn modes(toml: &str) -> Modes {
+        let (m, bad) = Modes::parse(toml);
+        assert_eq!(bad, Vec::<String>::new(), "{toml}");
+        m
+    }
     const fn m(stable: Mode, rc: Mode) -> Modes { Modes { stable, rc } }
 
     #[test]
@@ -785,22 +789,23 @@ mod tests {
     #[test]
     fn settings() {
         use Mode::*;
-        // the old opt-out keeps working, with comments, spacing and case as before
-        assert_eq!(modes("auto_update = false\n"), m(Off, Off));
-        assert_eq!(modes("# settings\n  auto_update=false   # no updates\n"), m(Off, Off));
-        assert_eq!(modes("AUTO_UPDATE = FALSE"), m(Off, Off));
+        // the old opt-out keeps working, with comments, spacing and case as before. Off is this fork's default too, so
+        // an `on` comes first: a line that was not understood would leave that one standing
+        assert_eq!(modes("auto_update = on\nauto_update = false\n"), m(Off, Off));
+        assert_eq!(modes("# settings\nauto_update = on\n  auto_update=false   # no updates\n"), m(Off, Off));
+        assert_eq!(modes("auto_update = on\nAUTO_UPDATE = FALSE"), m(Off, Off));
         assert_eq!(modes("auto_update = true\n"), m(On, Off));
         assert_eq!(modes("# auto_update = on\n"), m(Off, Off));
         // defaults in this fork: no updates at all unless vi_radio.toml asks for them
         assert_eq!(modes(""), m(Off, Off));
         assert_eq!(modes("auto_update = ask"), m(Ask, Off));
         assert_eq!(modes("auto_update = \"ask\""), m(Ask, Off));
-        assert_eq!(modes("auto_update = 'off'"), m(Off, Off));
+        assert_eq!(modes("auto_update = on\nauto_update = 'off'"), m(Off, Off));
         assert_eq!(modes("auto_update_rc = on"), m(Off, Off)); // not without auto_update
         assert_eq!(modes("auto_update_rc = ask\nauto_update = on"), m(On, Ask));
         // an RC goes by the stricter of the two: off turns everything off
         assert_eq!(modes("auto_update = ask\nauto_update_rc = on"), m(Ask, Ask));
-        assert_eq!(modes("auto_update = off\nauto_update_rc = on"), m(Off, Off));
+        assert_eq!(modes("auto_update = on\nauto_update = off\nauto_update_rc = on"), m(Off, Off));
         // the last line wins; a value it does not know keeps the default and is reported
         assert_eq!(modes("auto_update = off\nauto_update = on"), m(On, Off));
         let (got, bad) = Modes::parse("auto_update = maybe\nauto_update_rc = yes");

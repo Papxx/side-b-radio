@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        This is for Side B Radio, the fork: a working run helps as much as a broken one. The first line of its `vi_radio.log` says Side B Radio; if yours doesn't, you are running the original mod.
+        This is for Side B Radio, the fork: a working run helps as much as a broken one. Each game start in its `vi_radio.log` begins with a line that says Side B Radio; if the latest one doesn't, you are running the original mod.
   - type: input
     id: runtime
     attributes:
@@ -19,7 +19,7 @@ body:
     id: mod-version
     attributes:
       label: Mod version
-      description: The release you installed, or the version in the first line of `vi_radio.log`.
+      description: The release you installed, or the version in the last `Side B Radio` line of `vi_radio.log`.
       placeholder: "v1.0.0"
     validations:
       required: true

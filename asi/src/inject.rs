@@ -87,6 +87,8 @@ static COMP: AtomicU32 = AtomicU32::new(0x3f80_0000);
 static HOLD_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// Output gain (f32 bits), vi_inject_gain.
 static GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000);
+/// GAIN as the last block ended (build): a change while the station plays is ramped over one block.
+static GAIN_NOW: AtomicU32 = AtomicU32::new(0x3f80_0000);
 /// A local file's loudness gain as applied now (dB, f32 bits), ramping to loud::target_db().
 static NORM_DB: AtomicU32 = AtomicU32::new(0);
 /// Headroom of the carrier song last written over (f32 bits, NaN = none yet), for the log.
@@ -314,6 +316,13 @@ pub fn push(data: Option<&[f32]>, frames: usize, now: f64) {
 /// A captured packet that, given `comp`, would be far too loud to be a song (PEAK_MAX).
 fn too_loud(d: &[f32], comp: f32) -> bool { d.iter().fold(0f32, |m, x| m.max(x.abs())) * comp > PEAK_MAX }
 
+/// A block's gain, as its first sample's and the step from sample to sample: from volume `g0` with `n0` dB of local-file
+/// gain to `g1` with `n1` dB, so that a volume changed while the station plays does not click.
+fn ramp(g0: f32, n0: f32, g1: f32, n1: f32) -> (f32, f32) {
+    let from = g0 * 10f32.powf(n0 / 20.0);
+    (from, (g1 * 10f32.powf(n1 / 20.0) - from) / FRAMES as f32)
+}
+
 /// Build the 256-frame block for one tick from the ring (or silence).
 unsafe fn build(blk: &mut [f32; FRAMES * 3]) {
     let w = W.load(Ordering::Acquire);
@@ -337,19 +346,25 @@ unsafe fn build(blk: &mut [f32; FRAMES * 3]) {
         let next = if want > cur { (cur + step).min(want) } else { (cur - step).max(want) };
         NORM_DB.store(next.to_bits(), Ordering::Relaxed);
         let g = f(&GAIN);
-        let g0 = g * 10f32.powf(cur / 20.0);
-        let dg = (g * 10f32.powf(next / 20.0) - g0) / FRAMES as f32;
+        let (g0, dg) = ramp(f(&GAIN_NOW), cur, g, next);
+        GAIN_NOW.store(g.to_bits(), Ordering::Relaxed);
+        let (left, rest) = blk.split_at_mut(FRAMES);
+        let (right, mono) = rest.split_at_mut(FRAMES);
         for k in 0..FRAMES {
             let gk = g0 + dg * k as f32;
             let at = ((r as usize + k) & (NFR - 1)) * 2;
-            let (l, rr) = (f32::from_bits(RING[at].load(Ordering::Relaxed)) * gk, f32::from_bits(RING[at + 1].load(Ordering::Relaxed)) * gk);
-            blk[k] = l; blk[FRAMES + k] = rr; blk[2 * FRAMES + k] = (l + rr) * 0.5;
+            left[k] = f32::from_bits(RING[at].load(Ordering::Relaxed)) * gk;
+            right[k] = f32::from_bits(RING[at + 1].load(Ordering::Relaxed)) * gk;
         }
+        crate::eq::apply(left, right); // bass_db / treble_db; at 0 it leaves them as they are
+        for k in 0..FRAMES { mono[k] = (left[k] + right[k]) * 0.5; }
         r = r.wrapping_add(FRAMES as u32);
         BLOCKS.fetch_add(1, Ordering::Relaxed);
     } else {
         blk.fill(0.0);
         NORM_DB.store(want.to_bits(), Ordering::Relaxed); // nothing playing: no ramp to hear
+        GAIN_NOW.store(GAIN.load(Ordering::Relaxed), Ordering::Relaxed);
+        crate::eq::reset();
     }
     R.store(r, Ordering::Relaxed);
     let q = w.wrapping_sub(r).min(NFR as u32);
@@ -865,6 +880,54 @@ mod tests {
     use super::{parse_saved, saved_hand_back, saved_owner};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use windows::Win32::Media::Audio::{ISimpleAudioVolume, ISimpleAudioVolume_Impl};
+
+    #[test]
+    fn the_block_goes_through_the_equalizer() {
+        use super::*;
+        let _alone = crate::eq::SHARED_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        // a constant level, left twice the right: the low shelf raises it by its full gain
+        for at in 0..NFR { for (c, v) in [(0, 0.2f32), (1, 0.1)] { RING[2 * at + c].store(v.to_bits(), Ordering::Relaxed); } }
+        let mut blk = [0f32; FRAMES * 3];
+        let mut play = |blocks: u32| {
+            for _ in 0..blocks {
+                W.store(R.load(Ordering::Relaxed).wrapping_add(PREROLL), Ordering::Relaxed);
+                unsafe { build(&mut blk); }
+            }
+            for k in 0..FRAMES { assert_eq!(blk[2 * FRAMES + k], (blk[k] + blk[FRAMES + k]) * 0.5); } // the mono copy too
+            (blk[FRAMES - 1], blk[2 * FRAMES - 1])
+        };
+        FEED.store(true, Ordering::Relaxed);
+        assert_eq!(play(2), (0.2, 0.1));                       // neutral: as captured
+        crate::eq::set(12.0, 0.0);
+        let (l, r) = play(200);
+        assert!((l / 0.2 - 3.981).abs() < 0.01 && (r / 0.1 - 3.981).abs() < 0.01, "{l} {r}");
+        FEED.store(false, Ordering::Relaxed);
+        assert_eq!(play(1), (0.0, 0.0));                       // nothing playing: silence, the filters' tail too
+        crate::eq::set(0.0, 0.0);
+        play(1);
+        FEED.store(true, Ordering::Relaxed);
+        assert_eq!(play(2), (0.2, 0.1));                       // and turned off meanwhile: neutral at once, no ramp
+        FEED.store(false, Ordering::Relaxed);
+        PRIMED.store(false, Ordering::Relaxed);
+        W.store(0, Ordering::Relaxed);
+        R.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_volume_change_is_ramped_over_one_block() {
+        use super::{ramp, FRAMES};
+        let end = |(a, d): (f32, f32)| a + d * FRAMES as f32;
+        // volume unchanged: what the original computed, to the bit
+        let (g, cur, next) = (0.7f32, -3.0f32, -2.9f32);
+        let g0 = g * 10f32.powf(cur / 20.0);
+        assert_eq!(ramp(g, cur, g, next), (g0, (g * 10f32.powf(next / 20.0) - g0) / FRAMES as f32));
+        assert_eq!(ramp(1.0, 0.0, 1.0, 0.0), (1.0, 0.0));
+        // changed: starts where the last block ended, ends at the new one, with no step larger than its share
+        let r = ramp(1.0, -4.0, 2.0, -4.0);
+        assert_eq!(r.0, end(ramp(1.0, -4.0, 1.0, -4.0)));
+        assert!((end(r) - 2.0 * 10f32.powf(-4.0 / 20.0)).abs() < 1e-5, "{r:?}");
+        assert!(r.1 > 0.0 && r.1 < 0.01, "{r:?}");
+    }
 
     #[test]
     fn overlap_episodes_are_logged() {

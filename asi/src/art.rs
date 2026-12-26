@@ -39,6 +39,14 @@ impl Art {
         Art { on, key: String::new(), started: None, next: 0, last_err: String::new(), decoded: None }
     }
 
+    /// `album_art` changed while the game runs (settings.rs): on reads the current song's cover, off shows the Spotify icon.
+    pub fn set(&mut self, on: bool) {
+        self.on = on;
+        self.key.clear(); // on: the next tick takes the playing song for a new one
+        self.started = None;
+        if !on && crate::icon::art_target().is_some() { crate::icon::show_art(None); }
+    }
+
     /// A read is due now (the link loop wakes up for it). Only in the song's read window: a tick that never gets to
     /// tick() (Spotify closed) does not keep the loop awake after it.
     pub fn due(&self) -> bool {
@@ -198,6 +206,20 @@ mod tests {
         assert_eq!(crop(300, 400), (256, 341, 0, 42));
         assert_eq!(crop(1, 1), (256, 256, 0, 0));
         assert_eq!(crop(8192, 2048), (1024, 256, 384, 0));
+    }
+
+    #[test]
+    fn switched_while_a_song_plays() {
+        let mut a = Art::new(true);
+        a.key = "song".into();
+        a.started = Some(Instant::now());
+        a.next = 1;
+        assert!({ a.next = 0; a.due() });
+        a.set(false);
+        assert!(!a.due());
+        a.next = FETCH_AT.len();       // this song's reads are over
+        a.set(true);
+        assert_eq!((a.key.as_str(), a.on), ("", true)); // so the next tick takes it for a new song and reads its cover
     }
 
     #[test]
