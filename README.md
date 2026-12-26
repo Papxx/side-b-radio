@@ -33,7 +33,8 @@ the original.
 What is different here so far:
 
 * **Updates are off by default**, and only ever come from this repository, never from the original's.
-* **The log names the fork**: the first line of `vi_radio.log` says Side B Radio, its version, and what it is based on.
+* **The log names the fork**: each game start in `vi_radio.log` begins with a line that says Side B Radio, its version, and
+  what it is based on.
 
 The files keep their names (`vi_radio.asi`, `vi_radio.toml`, `vi_radio.log`), so existing settings keep working. That also
 means it **replaces** the original: never put both into folders your game loads .asi files from.
