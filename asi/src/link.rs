@@ -20,7 +20,7 @@
 //! Unload: tools/inject.py calls vi_link_stop first, which waits until the thread has fully exited; DLL code must not
 //! be running on any thread when FreeLibrary unmaps it.
 use crate::game::*;
-use crate::settings::Settings;
+use crate::settings::{station_db, Settings};
 use crate::{log, songs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -169,10 +169,11 @@ fn run() {
     let loud = crate::loud::Loud::new(toml_bool(&toml, "normalize_local_files").unwrap_or(true), lufs);
     if set.volume_db != 0.0 {
         let db = set.volume_db;
-        crate::inject::set_volume_db(db);
         log(&format!("link: volume_db = {db:+.1}: the station plays {:.1} dB {} than the game's own stations", db.abs(),
             if db > 0.0 { "louder" } else { "quieter" }));
     }
+    if set.bass_db != 0.0 || set.treble_db != 0.0 { log(&format!("link: bass_db = {:+.1}, treble_db = {:+.1}", set.bass_db, set.treble_db)); }
+    set_sound(&set);
     let mut l = Link { vol: crate::inject::SpotifyVolume::new(), last_stats: Instant::now(), left_at: None, last_want: false,
                        last_playing: false, mgr: None, next_mgr_try: Instant::now(), ours_playing: false, last_state: String::new(),
                        last_song: (String::new(), String::new()), last_err: String::new(),
@@ -229,6 +230,14 @@ fn run() {
     l.vol.shutdown();
     drop(l);
     unsafe { windows::Win32::System::Com::CoUninitialize(); }
+}
+
+/// The station's volume, bass and treble as set (inject.rs and eq.rs ramp to them).
+fn set_sound(s: &Settings) {
+    crate::eq::set(s.bass_db, s.treble_db);
+    let db = station_db(s.volume_db, crate::eq::boost_db());
+    if db != s.volume_db { log(&format!("link: with this much bass or treble the station plays at {db:+.1} dB instead of {:+.1}, or loud songs would clip", s.volume_db)); }
+    crate::inject::set_volume_db(db);
 }
 
 /// The game ran wave players of our station this long ago at most: some receiver is playing it.
@@ -349,7 +358,8 @@ impl Link {
         if !now.is_empty() { log(&format!("link: vi_radio.toml changed, taken over: {}", now.join(", "))); }
         if !later.is_empty() { log(&format!("link: vi_radio.toml changed, from the next game start on: {}", later.join(", "))); }
         if now.is_empty() && later.is_empty() { log("link: vi_radio.toml changed, but none of its settings"); }
-        if new.volume_db != self.set.volume_db { crate::inject::set_volume_db(new.volume_db); }
+        let sound = |s: &Settings| (s.volume_db, s.bass_db, s.treble_db);
+        if sound(&new) != sound(&self.set) { set_sound(&new); }
         if new.album_art != self.set.album_art { self.art.set(new.album_art); }
         if new.controller_skip != self.set.controller_skip {
             if new.controller_skip { crate::pad::start(); } else { crate::pad::stop(); }
@@ -768,10 +778,10 @@ pub(crate) fn volume_db(toml: &str) -> Option<f32> {
 }
 /// volume_db's range. The game's stations reach its output at about -23 LUFS (measured 2026-12-10), and loud songs
 /// peak up to about 13 dB above their loudness: from about +10 dB the loudest would reach full scale there.
-const VOLUME_DB: (f64, f64) = (-20.0, 10.0);
+pub(crate) const VOLUME_DB: (f64, f64) = (-20.0, 10.0);
 
 /// A number setting (`local_files_lufs = -14`); last line wins.
-fn toml_num(toml: &str, key: &str) -> Option<f64> {
+pub(crate) fn toml_num(toml: &str, key: &str) -> Option<f64> {
     toml_value(toml, key)?.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 

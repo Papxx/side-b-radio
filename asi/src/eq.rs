@@ -75,6 +75,10 @@ pub fn reset() {
     with_eq(|e| e.jump(bass, treble));
 }
 
+/// Tests that use the shared equalizer (tests run in parallel).
+#[cfg(test)]
+pub static SHARED_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A second-order filter's coefficients, divided by a0: b0, b1, b2, a1, a2.
 type Coef = [f64; 5];
 /// One channel's filter memory: the low shelf's two values, then the high shelf's.
@@ -405,9 +409,10 @@ mod tests {
         assert_eq!(l, [0.0; N]);
     }
 
-    /// The only test on the shared instance (tests run in parallel); it leaves the module as it found it.
+    /// On the shared instance; it leaves the module as it found it.
     #[test]
     fn the_shared_equalizer() {
+        let _alone = SHARED_TEST.lock().unwrap_or_else(|p| p.into_inner());
         let boosts = [((3.0, -2.0), 3.0), ((-3.0, 5.5), 5.5), ((-3.0, -4.0), 0.0), ((99.0, 0.0), RANGE_DB),
                       ((0.0, -99.0), 0.0), ((f32::NAN, 1.0), 1.0), ((f32::INFINITY, f32::NEG_INFINITY), 0.0),
                       ((0.0, 0.0), 0.0)];

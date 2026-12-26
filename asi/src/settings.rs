@@ -4,7 +4,8 @@
 //! Only the link thread looks at the file (LOOK_EVERY), never the game's audio thread. A changed text counts once two
 //! looks in a row read the same (a save caught half written is not taken), and a file that is missing or unreadable at
 //! the moment (editors save by replacing it) changes nothing. The mod never writes vi_radio.toml.
-use crate::link::{toml_bool, toml_value, volume_db};
+use crate::eq::RANGE_DB;
+use crate::link::{toml_bool, toml_num, toml_value, volume_db, VOLUME_DB};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,8 @@ const AT_START: [&str; 4] = ["normalize_local_files", "local_files_lufs", "auto_
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub volume_db: f32,
+    pub bass_db: f32,
+    pub treble_db: f32,
     pub album_art: bool,
     pub pause_on_start: bool,
     pub continuous_playback: bool,
@@ -27,8 +30,11 @@ pub struct Settings {
 impl Settings {
     pub fn parse(toml: &str) -> Settings {
         let on = |key: &str, default: bool| toml_bool(toml, key).unwrap_or(default);
+        let tone = |key: &str| toml_num(toml, key).map_or(0.0, |v| (v as f32).clamp(-RANGE_DB, RANGE_DB));
         Settings {
             volume_db: volume_db(toml).unwrap_or(0.0),
+            bass_db: tone("bass_db"),
+            treble_db: tone("treble_db"),
             album_art: on("album_art", false),
             pause_on_start: on("pause_on_start", true),
             continuous_playback: on("continuous_playback", false),
@@ -43,7 +49,10 @@ impl Settings {
     /// game start.
     pub fn changes(&self, new: &Settings) -> (Vec<String>, Vec<&'static str>) {
         let mut now = Vec::new();
-        if new.volume_db != self.volume_db { now.push(format!("volume_db = {}", new.volume_db)); }
+        for (key, was, is) in [("volume_db", self.volume_db, new.volume_db), ("bass_db", self.bass_db, new.bass_db),
+                               ("treble_db", self.treble_db, new.treble_db)] {
+            if was != is { now.push(format!("{key} = {is}")); }
+        }
         for (key, was, is) in [("album_art", self.album_art, new.album_art), ("pause_on_start", self.pause_on_start, new.pause_on_start),
                                ("continuous_playback", self.continuous_playback, new.continuous_playback),
                                ("controller_skip", self.controller_skip, new.controller_skip),
@@ -54,6 +63,11 @@ impl Settings {
         (now, later)
     }
 }
+
+/// The volume (dB) to give the station when it is asked to play at `volume` and the equalizer raises something by `boost`.
+/// From about VOLUME_DB's top on, the loudest songs clip (link.rs); that room is for both together, so past it the volume
+/// gives way.
+pub fn station_db(volume: f32, boost: f32) -> f32 { volume.min(VOLUME_DB.1 as f32 - boost) }
 
 /// Looks at vi_radio.toml for `live_settings`.
 pub struct Watch {
@@ -90,16 +104,17 @@ mod tests {
     #[test]
     fn defaults_are_the_originals() {
         let s = Settings::parse("");
-        assert_eq!(s, Settings { volume_db: 0.0, album_art: false, pause_on_start: true, continuous_playback: false,
+        assert_eq!(s, Settings { volume_db: 0.0, bass_db: 0.0, treble_db: 0.0, album_art: false, pause_on_start: true, continuous_playback: false,
                                  controller_skip: true, world_radios: false, live_settings: false, at_start: [const { None }; 4] });
-        assert_eq!(Settings::parse("volume_db = loud\nalbum_art = maybe\n# live_settings = true"), s); // not understood: the default
+        assert_eq!(Settings::parse("volume_db = loud\nbass_db = much\nalbum_art = maybe\n# live_settings = true"), s); // not understood: the default
     }
 
     #[test]
     fn every_setting_is_read() {
-        let s = Settings::parse("volume_db = -3.5\nalbum_art = true\npause_on_start = false\ncontinuous_playback = true\n\
+        let s = Settings::parse("volume_db = -3.5\nbass_db = 4\ntreble_db = -2.5\nalbum_art = true\npause_on_start = false\ncontinuous_playback = true\n\
                                  controller_skip = false\nworld_radios = true\nlive_settings = true\nauto_update = ask");
-        assert_eq!(s, Settings { volume_db: -3.5, album_art: true, pause_on_start: false, continuous_playback: true, controller_skip: false,
+        assert_eq!(s, Settings { volume_db: -3.5, bass_db: 4.0, treble_db: -2.5, album_art: true, pause_on_start: false,
+                                 continuous_playback: true, controller_skip: false,
                                  world_radios: true, live_settings: true, at_start: [None, None, Some("ask".into()), None] });
     }
 
@@ -116,6 +131,24 @@ mod tests {
         assert_eq!(a.changes(&c), (["volume_db = -2", "pause_on_start = false", "continuous_playback = true", "controller_skip = false",
                                     "world_radios = true", "live_settings = false"].map(String::from).to_vec(),
                                    vec!["local_files_lufs", "auto_update"]));
+    }
+
+    #[test]
+    fn bass_and_treble_are_held_to_their_range_and_noticed() {
+        let s = Settings::parse("bass_db = 40\ntreble_db = -40");
+        assert_eq!((s.bass_db, s.treble_db), (crate::eq::RANGE_DB, -crate::eq::RANGE_DB));
+        assert_eq!(Settings::parse("").changes(&s), (vec!["bass_db = 12".to_string(), "treble_db = -12".to_string()], vec![]));
+    }
+
+    #[test]
+    fn volume_and_equalizer_share_the_room_before_clipping() {
+        assert_eq!(station_db(4.0, 0.0), 4.0);     // no equalizer: as asked
+        assert_eq!(station_db(10.0, 0.0), 10.0);
+        assert_eq!(station_db(0.0, 6.0), 0.0);     // room enough
+        assert_eq!(station_db(4.0, 6.0), 4.0);
+        assert_eq!(station_db(4.0, 9.0), 1.0);     // over it: the volume gives way
+        assert_eq!(station_db(10.0, 12.0), -2.0);
+        assert_eq!(station_db(-20.0, 12.0), -20.0);
     }
 
     #[test]

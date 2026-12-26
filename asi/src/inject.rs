@@ -348,18 +348,23 @@ unsafe fn build(blk: &mut [f32; FRAMES * 3]) {
         let g = f(&GAIN);
         let (g0, dg) = ramp(f(&GAIN_NOW), cur, g, next);
         GAIN_NOW.store(g.to_bits(), Ordering::Relaxed);
+        let (left, rest) = blk.split_at_mut(FRAMES);
+        let (right, mono) = rest.split_at_mut(FRAMES);
         for k in 0..FRAMES {
             let gk = g0 + dg * k as f32;
             let at = ((r as usize + k) & (NFR - 1)) * 2;
-            let (l, rr) = (f32::from_bits(RING[at].load(Ordering::Relaxed)) * gk, f32::from_bits(RING[at + 1].load(Ordering::Relaxed)) * gk);
-            blk[k] = l; blk[FRAMES + k] = rr; blk[2 * FRAMES + k] = (l + rr) * 0.5;
+            left[k] = f32::from_bits(RING[at].load(Ordering::Relaxed)) * gk;
+            right[k] = f32::from_bits(RING[at + 1].load(Ordering::Relaxed)) * gk;
         }
+        crate::eq::apply(left, right); // bass_db / treble_db; at 0 it leaves them as they are
+        for k in 0..FRAMES { mono[k] = (left[k] + right[k]) * 0.5; }
         r = r.wrapping_add(FRAMES as u32);
         BLOCKS.fetch_add(1, Ordering::Relaxed);
     } else {
         blk.fill(0.0);
         NORM_DB.store(want.to_bits(), Ordering::Relaxed); // nothing playing: no ramp to hear
         GAIN_NOW.store(GAIN.load(Ordering::Relaxed), Ordering::Relaxed);
+        crate::eq::reset();
     }
     R.store(r, Ordering::Relaxed);
     let q = w.wrapping_sub(r).min(NFR as u32);
@@ -875,6 +880,38 @@ mod tests {
     use super::{parse_saved, saved_hand_back, saved_owner};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use windows::Win32::Media::Audio::{ISimpleAudioVolume, ISimpleAudioVolume_Impl};
+
+    #[test]
+    fn the_block_goes_through_the_equalizer() {
+        use super::*;
+        let _alone = crate::eq::SHARED_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        // a constant level, left twice the right: the low shelf raises it by its full gain
+        for at in 0..NFR { for (c, v) in [(0, 0.2f32), (1, 0.1)] { RING[2 * at + c].store(v.to_bits(), Ordering::Relaxed); } }
+        let mut blk = [0f32; FRAMES * 3];
+        let mut play = |blocks: u32| {
+            for _ in 0..blocks {
+                W.store(R.load(Ordering::Relaxed).wrapping_add(PREROLL), Ordering::Relaxed);
+                unsafe { build(&mut blk); }
+            }
+            for k in 0..FRAMES { assert_eq!(blk[2 * FRAMES + k], (blk[k] + blk[FRAMES + k]) * 0.5); } // the mono copy too
+            (blk[FRAMES - 1], blk[2 * FRAMES - 1])
+        };
+        FEED.store(true, Ordering::Relaxed);
+        assert_eq!(play(2), (0.2, 0.1));                       // neutral: as captured
+        crate::eq::set(12.0, 0.0);
+        let (l, r) = play(200);
+        assert!((l / 0.2 - 3.981).abs() < 0.01 && (r / 0.1 - 3.981).abs() < 0.01, "{l} {r}");
+        FEED.store(false, Ordering::Relaxed);
+        assert_eq!(play(1), (0.0, 0.0));                       // nothing playing: silence, the filters' tail too
+        crate::eq::set(0.0, 0.0);
+        play(1);
+        FEED.store(true, Ordering::Relaxed);
+        assert_eq!(play(2), (0.2, 0.1));                       // and turned off meanwhile: neutral at once, no ramp
+        FEED.store(false, Ordering::Relaxed);
+        PRIMED.store(false, Ordering::Relaxed);
+        W.store(0, Ordering::Relaxed);
+        R.store(0, Ordering::Relaxed);
+    }
 
     #[test]
     fn a_volume_change_is_ramped_over_one_block() {
