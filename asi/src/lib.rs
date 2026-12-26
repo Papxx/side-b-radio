@@ -29,6 +29,8 @@ pub mod silence;
 pub mod link;
 mod settings;
 mod hints;
+mod foot;
+mod phone;
 pub mod artists;
 pub mod dance;
 pub mod beat;
