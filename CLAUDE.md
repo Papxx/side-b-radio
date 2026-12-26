@@ -4,7 +4,7 @@ Eigener Fork von [GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify
 Rust-DLL, die als `vi_radio.asi` in GTA VI geladen wird (Xbox-Build 1.0.2.1 auf dem PC) und Spotify als Radiosender
 einbaut. `origin` = `Papxx/side-b-radio`, `upstream` = `c4k3ss/GTA-VI-Spotify-Radio`.
 
-Der Besitzer hat kein tiefes Code-Verständnis: kurz, einfach und auf Deutsch erklären. Code, Kommentare, README und
+Erklärungen kurz, einfach und auf Deutsch. Code, Kommentare, README und
 Commits bleiben Englisch wie im Original, damit Änderungen von dort leicht zu übernehmen sind.
 
 ## Regeln
@@ -65,6 +65,7 @@ cargo test --release --locked
 | `icon.rs`, `art.rs` | Sendersymbol, auf Wunsch das Albumcover (`album_art`) |
 | `songs.rs`, `artists.rs` | Titel und Künstler im Rad; Künstler werden aus dem Spotify-Fenster gelesen |
 | `link.rs` | Verbindung zu Spotify (Start, Pause, nächster Titel) und die meisten Einstellungen aus `vi_radio.toml` |
+| `settings.rs` | Liest die Einstellungen für `link.rs`; `live_settings`: Änderungen im laufenden Spiel übernehmen |
 | `inject.rs` | Spielt den Spotify-Ton über das Spiel ab; stellt Spotify selbst leise und wieder laut |
 | `beat.rs`, `dance.rs` | Nimmt den Spotify-Ton auf, misst das Tempo, steuert das Tanzen im Auto |
 | `loud.rs`, `files.rs` | Lautstärke lokaler Dateien messen und angleichen |
@@ -123,7 +124,8 @@ Den Knopf „Sync fork“ auf GitHub nicht mit „Discard commits“ benutzen: D
 
 - Nur bei geschlossenem Spiel Dateien tauschen, und nur nach Zustimmung.
 - Das Original vorher **außerhalb** von `mods` sichern. Nie zwei Versionen in Ordnern, aus denen das Spiel lädt.
-- Danach `vi_radio.log` lesen (neben der `.asi`). Die erste Zeile muss `Side B Radio <Version>` nennen.
+- Danach `vi_radio.log` lesen (neben der `.asi`). Es wird nur angehängt, auch über einen
+  Wechsel vom Original hinweg: Es zählt der letzte Spielstart, und der muss mit `Side B Radio <Version>` beginnen.
 
 ## Release
 

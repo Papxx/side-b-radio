@@ -27,6 +27,7 @@ pub mod icon;
 pub mod songs;
 pub mod silence;
 pub mod link;
+mod settings;
 pub mod artists;
 pub mod dance;
 pub mod beat;
@@ -295,7 +296,8 @@ fn log_panics() {
     }));
 }
 
-/// The first line of the log. It names the fork, so a log posted somewhere is not taken for the original's.
+/// The first line of each game start in the log (which is only ever added to, also by the original before this fork).
+/// It names the fork, so a log posted somewhere is not taken for the original's.
 fn hello(dir: &std::path::Path) -> String { format!("{NAME} {} (a fork of {BASED_ON}): vi_radio loaded from {}", update::VERSION, log_path(dir)) }
 
 unsafe extern "system" fn main_thread(_: *mut core::ffi::c_void) -> u32 {

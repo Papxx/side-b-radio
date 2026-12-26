@@ -1,0 +1,155 @@
+//! The settings of vi_radio.toml the link thread uses, and `live_settings = true` (off by default): a change saved in the
+//! file is taken over while the game runs, instead of at the next game start.
+//!
+//! Only the link thread looks at the file (LOOK_EVERY), never the game's audio thread. A changed text counts once two
+//! looks in a row read the same (a save caught half written is not taken), and a file that is missing or unreadable at
+//! the moment (editors save by replacing it) changes nothing. The mod never writes vi_radio.toml.
+use crate::link::{toml_bool, toml_value, volume_db};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// Read once at the game's start (link.rs run: Loud; update.rs): a change waits for the next one, and the log says so.
+const AT_START: [&str; 4] = ["normalize_local_files", "local_files_lufs", "auto_update", "auto_update_rc"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub volume_db: f32,
+    pub album_art: bool,
+    pub pause_on_start: bool,
+    pub continuous_playback: bool,
+    pub controller_skip: bool,
+    pub world_radios: bool,
+    pub live_settings: bool,
+    at_start: [Option<String>; 4], // the values of AT_START as written
+}
+
+impl Settings {
+    pub fn parse(toml: &str) -> Settings {
+        let on = |key: &str, default: bool| toml_bool(toml, key).unwrap_or(default);
+        Settings {
+            volume_db: volume_db(toml).unwrap_or(0.0),
+            album_art: on("album_art", false),
+            pause_on_start: on("pause_on_start", true),
+            continuous_playback: on("continuous_playback", false),
+            controller_skip: on("controller_skip", true),
+            world_radios: on("world_radios", false),
+            live_settings: on("live_settings", false),
+            at_start: AT_START.map(|key| toml_value(toml, key)),
+        }
+    }
+
+    /// What is different in `new`: `key = value` for each setting taken over now, and the keys that wait for the next
+    /// game start.
+    pub fn changes(&self, new: &Settings) -> (Vec<String>, Vec<&'static str>) {
+        let mut now = Vec::new();
+        if new.volume_db != self.volume_db { now.push(format!("volume_db = {}", new.volume_db)); }
+        for (key, was, is) in [("album_art", self.album_art, new.album_art), ("pause_on_start", self.pause_on_start, new.pause_on_start),
+                               ("continuous_playback", self.continuous_playback, new.continuous_playback),
+                               ("controller_skip", self.controller_skip, new.controller_skip),
+                               ("world_radios", self.world_radios, new.world_radios), ("live_settings", self.live_settings, new.live_settings)] {
+            if was != is { now.push(format!("{key} = {is}")); }
+        }
+        let later = AT_START.into_iter().enumerate().filter(|&(i, _)| self.at_start[i] != new.at_start[i]).map(|(_, key)| key).collect();
+        (now, later)
+    }
+}
+
+/// Looks at vi_radio.toml for `live_settings`.
+pub struct Watch {
+    path: PathBuf,
+    next: Instant,
+    taken: String,         // the text the settings in use came from
+    seen: Option<String>,  // another text, read once so far
+}
+
+impl Watch {
+    pub fn new(path: PathBuf, taken: String) -> Watch { Watch { path, next: Instant::now() + LOOK_EVERY, taken, seen: None } }
+
+    /// The file's new text, once, when it changed.
+    pub fn poll(&mut self) -> Option<String> {
+        if Instant::now() < self.next { return None; }
+        self.next = Instant::now() + LOOK_EVERY;
+        let read = std::fs::read_to_string(&self.path).ok();
+        self.look(read)
+    }
+
+    fn look(&mut self, read: Option<String>) -> Option<String> {
+        let before = self.seen.take();
+        let text = read.filter(|t| *t != self.taken)?;
+        if before.as_ref() == Some(&text) { self.taken = text.clone(); return Some(text); }
+        self.seen = Some(text);
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_the_originals() {
+        let s = Settings::parse("");
+        assert_eq!(s, Settings { volume_db: 0.0, album_art: false, pause_on_start: true, continuous_playback: false,
+                                 controller_skip: true, world_radios: false, live_settings: false, at_start: [const { None }; 4] });
+        assert_eq!(Settings::parse("volume_db = loud\nalbum_art = maybe\n# live_settings = true"), s); // not understood: the default
+    }
+
+    #[test]
+    fn every_setting_is_read() {
+        let s = Settings::parse("volume_db = -3.5\nalbum_art = true\npause_on_start = false\ncontinuous_playback = true\n\
+                                 controller_skip = false\nworld_radios = true\nlive_settings = true\nauto_update = ask");
+        assert_eq!(s, Settings { volume_db: -3.5, album_art: true, pause_on_start: false, continuous_playback: true, controller_skip: false,
+                                 world_radios: true, live_settings: true, at_start: [None, None, Some("ask".into()), None] });
+    }
+
+    #[test]
+    fn changes_name_what_is_different() {
+        let a = Settings::parse("volume_db = 4\nlocal_files_lufs = -14\nlive_settings = true");
+        assert_eq!(a.changes(&a), (vec![], vec![]));
+        // a line taken out goes back to the default; a value written differently but meaning the same is no change
+        let b = Settings::parse("live_settings = true\nvolume_db = 4.0\nalbum_art = true\nlocal_files_lufs = -14");
+        assert_eq!(a.changes(&b), (vec!["album_art = true".to_string()], vec![]));
+        assert_eq!(b.changes(&a), (vec!["album_art = false".to_string()], vec![]));
+        let c = Settings::parse("live_settings = false\nvolume_db = -2\nlocal_files_lufs = -11\nauto_update = on\npause_on_start = false\n\
+                                 continuous_playback = true\ncontroller_skip = false\nworld_radios = true");
+        assert_eq!(a.changes(&c), (["volume_db = -2", "pause_on_start = false", "continuous_playback = true", "controller_skip = false",
+                                    "world_radios = true", "live_settings = false"].map(String::from).to_vec(),
+                                   vec!["local_files_lufs", "auto_update"]));
+    }
+
+    #[test]
+    fn a_change_counts_once_it_reads_the_same_twice() {
+        let t = |s: &str| Some(s.to_string());
+        let mut w = Watch::new(PathBuf::new(), "volume_db = 1".into());
+        assert_eq!(w.look(t("volume_db = 1")), None);
+        assert_eq!(w.look(t("volume_db = ")), None);     // a save caught half written
+        assert_eq!(w.look(t("volume_db = 5")), None);
+        assert_eq!(w.look(t("volume_db = 5")), t("volume_db = 5"));
+        assert_eq!(w.look(t("volume_db = 5")), None);    // once
+        assert_eq!(w.look(None), None);                  // replaced by an editor just now, or deleted: as it was
+        assert_eq!(w.look(None), None);
+        assert_eq!(w.look(t("volume_db = 6")), None);
+        assert_eq!(w.look(None), None);                  // gone in between: the two looks must follow each other
+        assert_eq!(w.look(t("volume_db = 6")), None);
+        assert_eq!(w.look(t("volume_db = 5")), None);    // changed back before it counted
+        assert_eq!(w.look(t("volume_db = 6")), None);
+        assert_eq!(w.look(t("volume_db = 6")), t("volume_db = 6"));
+    }
+
+    #[test]
+    fn the_file_is_read_at_most_every_half_second() {
+        let dir = std::env::temp_dir().join(format!("vi_radio_settings_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("vi_radio.toml");
+        std::fs::write(&p, "album_art = true").unwrap();
+        let mut w = Watch::new(p, String::new());
+        assert_eq!(w.poll(), None);                      // not due yet
+        w.next = Instant::now();
+        assert_eq!(w.poll(), None);                      // first look
+        assert_eq!(w.poll(), None);                      // not due yet
+        w.next = Instant::now();
+        assert_eq!(w.poll().as_deref(), Some("album_art = true"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
