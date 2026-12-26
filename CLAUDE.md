@@ -72,6 +72,9 @@ cargo test --release --locked
 | `loud.rs`, `files.rs` | Lautstärke lokaler Dateien messen und angleichen |
 | `pad.rs`, `hidpad.rs` | Controller-Tasten (Xbox über XInput; DualSense und DualShock 4 direkt) |
 | `hints.rs` | Text im Radio-Rad: was die Tasten tun und die geänderte Lautstärke (`wheel_hints`) |
+| `phone.rs`, `phone_screen.rs` | Handy-App (`phone_app`): was sie zeigt und was gedrückt wurde; ihr Bildschirm als Liste von Zeichenbefehlen |
+| `vicehook.rs`, `vise.rs` | Bringen die App über ViceHook aufs Handy; mit VISE auch Name und Symbol der Kachel |
+| `foot.rs` | Regeln für Musik zu Fuß, die in der Handy-App gestartet wurde |
 | `close.rs` | Spielfenster wird geschlossen: Spotify bekommt vorher seine Lautstärke zurück |
 | `update.rs` | Updates von GitHub, nur aus `Papxx/side-b-radio`, standardmäßig aus |
 | `diag.rs` | Schreibt nur Diagnosewerte ins Log |

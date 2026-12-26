@@ -39,6 +39,7 @@ What is different here so far:
   default).
 * **The station's volume from the controller**: `controller_volume = hold` or `up_down` (off by default).
 * **What the buttons do, on the wheel**: `wheel_hints = true` (off by default).
+* **A Spotify app on the phone in the game**, also for music on foot: `phone_app = true` (off by default).
 * **Bass and treble** for the Spotify station: `bass_db` and `treble_db`, or a ready-made `eq_preset` (off by default: the
   original's sound).
 
@@ -170,6 +171,22 @@ works while the station plays, starts from `volume_db`, and lasts until the game
 **Buttons on the wheel** (new in this fork): with `wheel_hints = true`, the line with the artists also says what the buttons
 do, while you hold the wheel open with the controller on the Spotify station, and shows the volume for 2 seconds after you
 changed it.
+
+**Spotify on the phone** (new in this fork): with `phone_app = true` in `vi_radio.toml`, the phone in the game gets a Spotify
+app with the cover, the song and its artists. It needs [ViceHook](https://github.com/0x000NULL/vicehook) 0.31 or newer, or
+VISE, which brings its own. Open the phone and pick its tile; the buttons are also written in the app:
+
+| Button | |
+| --- | --- |
+| **A** (Cross) | Play / pause |
+| D-pad left / right | Previous / next song |
+| D-pad up / down | The station's volume, while it plays |
+| **B** (Circle) | Back |
+
+It also starts Spotify where there is no radio, as on foot. That music comes straight from Spotify, at the volume Spotify has
+on your PC and without the station's equalizer. It waits while your radio plays another station, the Spotify station takes
+it over, and closing the game window pauses it. If the game ends or restarts from its own menu or crashes, it plays on: pause
+it in Spotify then. A pause in the app also holds the station until you press play or leave it.
 
 **Spotify already playing when the game starts:** it is paused once the game world has loaded, so your music only
 plays through the station. To keep it playing on your PC instead, put `pause_on_start = false` in `vi_radio.toml`;
