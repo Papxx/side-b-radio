@@ -138,8 +138,10 @@ enum Refused { Later, Never(String) }
 /// The app's tile on the home screen, VISE's or ViceHook's: there is only ever one of them (Shell::keep_tile). Only the
 /// script calls these.
 trait Tile {
-    /// Puts it there; it shows when the phone is opened next.
-    fn add(&mut self) -> Result<(), Refused>;
+    /// Puts it there; it shows when the phone is opened next. Ok: what the log says of it.
+    fn add(&mut self) -> Result<String, Refused>;
+    /// What else there is for the log since the last call.
+    fn said(&mut self) -> Vec<String> { Vec::new() }
     fn there(&mut self) -> bool;
     /// false: it is still there, and to be asked again in the next frame.
     fn remove(&mut self) -> bool;
@@ -157,14 +159,18 @@ trait Tile {
 /// VISE's (vise.rs).
 struct ViseTile(crate::vise::Vise);
 impl Tile for ViseTile {
-    fn add(&mut self) -> Result<(), Refused> {
+    fn add(&mut self) -> Result<String, Refused> {
         let Some(icon) = crate::vise::icon() else { return Err(Refused::Never("no picture".into())) };
         match self.0.add(crate::vise::NAME, &crate::phone_screen::app_name(), icon) {
-            Ok(_) => Ok(()), // on the phone, or waiting for it to open
+            Ok(state) => Ok(format!("number {:#010x}, {}", self.0.number(), match state {
+                crate::vise::State::Added => "taken while the phone is open",
+                crate::vise::State::Queued => "it waits for the phone to open",
+            })),
             Err(e) if e.later() => Err(Refused::Later),
             Err(e) => Err(Refused::Never(e.to_string())),
         }
     }
+    fn said(&mut self) -> Vec<String> { std::mem::take(&mut self.0.said) }
     fn there(&mut self) -> bool { self.0.has_tile() }
     /// Refused for good is as good as gone: it cannot be asked again, and opens nothing without us.
     fn remove(&mut self) -> bool { !self.0.remove().is_err_and(|e| e.later()) }
@@ -190,7 +196,7 @@ impl HookTile {
     }
 }
 impl Tile for HookTile {
-    fn add(&mut self) -> Result<(), Refused> {
+    fn add(&mut self) -> Result<String, Refused> {
         if unsafe { (self.api.phone_app_add)(APP, ICON) } == 0 { return Err(Refused::Later); }
         // a reload of ViceHook's plugins, which took the tile, may have taken the subscription too, or not: a new one.
         // None (0) is no harm, and VISE's never calls it: the A press opens the app as well
@@ -199,7 +205,7 @@ impl Tile for HookTile {
         let to = std::ptr::from_ref(self.chosen).cast_mut().cast();
         self.event = unsafe { (self.api.event_subscribe)(crate::OUR_MODULE, c"phone_select".as_ptr(), on_select, to) };
         self.focused(); // the first call makes ViceHook watch the phone; the event comes only from then on
-        Ok(())
+        Ok(format!("number {APP:#010x}"))
     }
     fn there(&mut self) -> bool { unsafe { (self.api.phone_app_shown)(APP) != -1 } }
     fn remove(&mut self) -> bool {
@@ -490,6 +496,7 @@ struct Shell {
     refused: Option<Instant>, // the tile is not taken, since then
     told: [bool; 2],          // said once: that, and that the app cannot be shown
     hooks: Hooks,
+    phone: bool,              // it was open at the last look
     call: bool,
     call_due: Option<Instant>,
     up: View,                 // what of ours is on the phone
@@ -506,7 +513,7 @@ impl Shell {
     fn new(api: Api, ours: Ours) -> Shell {
         Shell { api, ours, tile: Box::new(HookTile::new(api)), vise: api.vise.then_some(None), removing: None,
                 state: State::default(), said: Vec::new(), off: false, has_tile: false, tile_due: None, refused: None, told: [false; 2],
-                hooks: Hooks::default(), call: false, call_due: None, up: View::Nothing, up_due: None, layers: [0; 2], drawn: None, tint: 0, window: None,
+                hooks: Hooks::default(), phone: false, call: false, call_due: None, up: View::Nothing, up_due: None, layers: [0; 2], drawn: None, tint: 0, window: None,
                 covers: Covers::default(), widths: Widths::default() }
     }
 
@@ -524,6 +531,7 @@ impl Shell {
             return FRAME;
         }
         let phone = open && self.tile.phone_open();
+        if std::mem::replace(&mut self.phone, phone) != phone { self.said.push(format!("phone: the phone was {}", if phone { "opened" } else { "closed" })); }
         let focused = phone && self.tile.focused();
         self.look_for_a_call(phone && (focused || self.state.open.is_some()), now);
         let pad = if phone || self.state.let_go.is_some() { self.pad() } else { None };
@@ -577,14 +585,19 @@ impl Shell {
             self.vise = None;
         }
         let added = self.tile.add();
+        self.said.extend(self.tile.said());
         self.has_tile = added.is_ok();
+        if self.refused.is_none() && matches!(added, Err(Refused::Later)) {
+            self.said.push("phone: the app's tile was asked for and is not taken yet: asked again every second".into());
+        }
         if let Err(Refused::Never(why)) = added {
             self.said.push(format!("phone: VISE refused our tile, {why}: ViceHook's grey one it is"));
             self.tile = Box::new(HookTile::new(self.api)); // in a second
-        } else if self.has_tile {
+        } else if let Ok(answer) = added {
             self.refused = None;
             let which = if self.tile.named() { "VISE's, with our name and picture" } else { "ViceHook's, a grey one" };
-            if !had { self.said.push(format!("phone: the app's tile is added ({which}): it is there when the phone is opened next")); }
+            let again = if had { " again" } else { "" };
+            self.said.push(format!("phone: the app's tile is added{again} ({which}; {answer}): it is there when the phone is opened next"));
         } else if now.saturating_duration_since(*self.refused.get_or_insert(now)) >= Duration::from_secs(60) && !std::mem::replace(&mut self.told[0], true) {
             self.said.push("phone: ViceHook has not taken the app's tile for a minute (no room for one more, or not in this game); it is asked on".into());
         }
@@ -637,6 +650,7 @@ impl Shell {
     fn draw_app(&mut self) {
         let api = self.api;
         let tint = std::cell::Cell::new(self.tint);
+        let told = std::cell::Cell::new(None); // for the log
         let cover = self.covers.show((self.ours.cover_id)(), &|| (self.ours.cover)().map(|c| {
             tint.set(crate::phone_screen::tint(&c.1));
             crate::phone_screen::cover_pixels(&c.1)
@@ -644,10 +658,17 @@ impl Shell {
             const SIDE: i32 = 256; // phone::cover
             if px.len() != (SIDE * SIDE) as usize { return None; }
             // refused: the number is not known any more (VISE's drops the oldest of many), so a new one
-            if let Some(t) = old.filter(|&t| unsafe { (api.set_texture_pixels)(t, px.as_ptr(), SIDE, SIDE) } != 0) { return Some(t); }
+            let kept = old.filter(|&t| unsafe { (api.set_texture_pixels)(t, px.as_ptr(), SIDE, SIDE) } != 0);
             // the original counts from 0, VISE's from 1
-            Some(unsafe { (api.create_texture_from_pixels)(px.as_ptr(), SIDE, SIDE) }).filter(|&t| t >= i32::from(api.vise))
+            let t = kept.or_else(|| Some(unsafe { (api.create_texture_from_pixels)(px.as_ptr(), SIDE, SIDE) }).filter(|&t| t >= i32::from(api.vise)));
+            told.set(Some(format!("phone: a cover for the app, {SIDE} x {SIDE}, BGRA8: {}", match (kept, t) {
+                (Some(t), _) => format!("new pixels on texture {t}"),
+                (None, Some(t)) => format!("new texture {t}"),
+                (None, None) => "ViceHook gave no texture".into(),
+            })));
+            t
         });
+        self.said.extend(told.take());
         let sony = unsafe { (api.get_pad_kind)() } == 2; // main.h VH_PAD_PLAYSTATION
         self.tint = tint.get();
         if let Some(w) = window().filter(|w| self.window != Some(*w)) { (self.window, self.widths) = (Some(w), Widths::default()); }
@@ -785,13 +806,13 @@ pub fn stop() {
 /// link.rs: `phone_app`, at the start and whenever it changes. While it was never on, ViceHook is not looked for.
 pub fn configure(on: bool) { CONTROL.wanted.store(on, Ordering::SeqCst); }
 
-/// The script's log lines: poll() writes them, so that the game does not wait for the file.
-static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
-fn said() -> std::sync::MutexGuard<'static, Vec<String>> { SAID.lock().unwrap_or_else(|p| p.into_inner()) }
-fn say(line: String) { said().push(line); }
+/// The script's log lines, each with its time: poll() writes them, so that the game does not wait for the file.
+static SAID: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+fn said() -> std::sync::MutexGuard<'static, Vec<(String, String)>> { SAID.lock().unwrap_or_else(|p| p.into_inner()) }
+fn say(line: String) { let at = crate::stamp(); said().push((at, line)); }
 fn write_log() {
     let lines = std::mem::take(&mut *said());
-    for l in lines { crate::log(&l); }
+    for (at, l) in lines { crate::log_at(&at, &l); }
 }
 
 /// When ViceHook.dll is looked for, as it may come after us: every second for a minute, then hardly ever.
@@ -1218,8 +1239,8 @@ mod tests {
     struct Vise { here: bool, asked: u32, refuses: Vec<Refused>, tile: bool, launches: u32, focused: bool, keeps: u32 }
     struct FakeVise;
     impl Tile for FakeVise {
-        fn add(&mut self) -> Result<(), Refused> {
-            hook(|h| { h.calls.push("vise add".into()); if h.vise.refuses.is_empty() { h.vise.tile = true; Ok(()) } else { Err(h.vise.refuses.remove(0)) } })
+        fn add(&mut self) -> Result<String, Refused> {
+            hook(|h| { h.calls.push("vise add".into()); if h.vise.refuses.is_empty() { h.vise.tile = true; Ok("number 0x9".into()) } else { Err(h.vise.refuses.remove(0)) } })
         }
         fn there(&mut self) -> bool { hook(|h| h.vise.tile) }
         fn remove(&mut self) -> bool {
@@ -1363,7 +1384,8 @@ mod tests {
         for _ in 0..50 { r.step(); }
         assert_eq!((count("show 0"), hook(|h| h.screen)), (1, 0));
         let said = std::mem::take(&mut r.shell.said);
-        assert_eq!(said.len(), 3, "{said:?}"); // the tile, opened, closed
+        assert_eq!(said.iter().filter(|l| l.contains("cover")).count(), 2, "{said:?}");
+        assert_eq!(said.len(), 3 + 1 + 2, "{said:?}"); // the tile, opened, closed; the phone opened; the covers
         assert!(said.iter().all(|l| l.starts_with("phone: ")), "{said:?}");
     }
 
@@ -1426,7 +1448,7 @@ mod tests {
         r.now += Duration::from_secs(2);
         r.press(0);
         assert_eq!(hook(|h| (h.tiles.clone(), h.screen)), (vec![APP], 1)); // on again: its name, not the app
-        assert_eq!(r.shell.said.len(), 4, "{:?}", r.shell.said); // added, opened, taken away, added
+        assert_eq!(r.shell.said.len(), 5, "{:?}", r.shell.said); // added, the phone opened, opened, taken away, added
     }
 
     #[test]
@@ -1437,20 +1459,23 @@ mod tests {
         r.step();
         assert_eq!(hook(|h| h.tiles.clone()), [APP]);
         assert_eq!((count("unsubscribe 1"), count("subscribe 2")), (1, 1));
-        assert_eq!(r.shell.said.len(), 1, "{:?}", r.shell.said);
+        assert_eq!(r.shell.said.len(), 3, "{:?}", r.shell.said); // the phone opened in between
+        assert!(r.shell.said[0].contains("the app's tile is added (ViceHook's, a grey one; number 0x"), "{:?}", r.shell.said);
+        assert!(r.shell.said[2].contains("the app's tile is added again (ViceHook's, a grey one; number 0x"), "{:?}", r.shell.said);
 
         hook(|h| { h.tiles.clear(); h.room = false; h.calls.clear(); });
         let mut r = Run::new();
         for tenth in 0..3000 {
             r.now += Duration::from_millis(100);
             assert!(r.shell.step(true, r.now) > 0);
-            assert_eq!(r.shell.said.len(), usize::from(tenth >= 600), "{tenth}: {:?}", r.shell.said);
+            assert_eq!(r.shell.said.len(), 1 + usize::from(tenth >= 600), "{tenth}: {:?}", r.shell.said); // at once, and after a minute
         }
         assert!((290..=310).contains(&count("add")), "{}", count("add"));
         hook(|h| h.room = true);
         r.now += Duration::from_secs(1);
         r.step();
-        assert_eq!((r.shell.said.len(), hook(|h| h.tiles.len())), (2, 1));
+        assert!(r.shell.said[0].contains("not taken yet"), "{:?}", r.shell.said);
+        assert_eq!((r.shell.said.len(), hook(|h| h.tiles.len())), (4, 1), "{:?}", r.shell.said); // added, and the phone is open
     }
 
     #[test]
@@ -1490,6 +1515,71 @@ mod tests {
         assert_eq!(hook(|h| (h.holds, h.screen)), (1, 2));
     }
 
+    // ---- what the log says, for the search for the game's crashes
+
+    #[test]
+    fn a_line_has_the_time_it_was_said_and_not_the_one_it_is_written_at() {
+        say("phone: one".into());
+        std::thread::sleep(Duration::from_millis(5));
+        say("phone: two".into());
+        std::thread::sleep(Duration::from_millis(5));
+        let lines = std::mem::take(&mut *said()); // no other test says anything this way
+        assert_eq!(lines.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["phone: one", "phone: two"]);
+        let now = crate::stamp();
+        assert!(lines.iter().all(|l| l.0.len() == now.len()), "{lines:?}");
+        assert!(lines[0].0 != lines[1].0 && lines[1].0 != now, "{lines:?} {now}");
+    }
+
+    #[test]
+    fn the_phone_is_said_once_when_it_opens_and_once_when_it_closes() {
+        let mut r = Run::new();
+        let phone = |r: &Run| r.shell.said.iter().filter(|l| l.starts_with("phone: the phone was ")).cloned().collect::<Vec<_>>();
+        for _ in 0..50 { r.step(); }
+        assert!(phone(&r).is_empty());
+        hook(|h| h.open = true);
+        for _ in 0..50 { r.step(); }
+        assert_eq!(phone(&r), ["phone: the phone was opened"]);
+        hook(|h| h.open = false);
+        for _ in 0..50 { r.step(); }
+        assert_eq!(phone(&r), ["phone: the phone was opened", "phone: the phone was closed"]);
+    }
+
+    #[test]
+    fn each_cover_that_gets_a_texture_is_said_once() {
+        let mut r = Run::on_tile();
+        hook(|h| h.now = Now { spotify: true, title: "No Idea".into(), ..Now::default() });
+        r.press(A);
+        for id in [5, 6, 7] {
+            hook(|h| h.cover = Some(id));
+            for _ in 0..20 { r.press(0); }
+        }
+        let covers: Vec<_> = r.shell.said.iter().filter(|l| l.contains("cover")).cloned().collect();
+        assert_eq!(covers, ["phone: a cover for the app, 256 x 256, BGRA8: new texture 0", "phone: a cover for the app, 256 x 256, BGRA8: new texture 1",
+                            "phone: a cover for the app, 256 x 256, BGRA8: new pixels on texture 0"]);
+        // none is given
+        hook(|h| { h.textures = -5; h.cover = Some(8); });
+        let mut r = Run::opened();
+        for _ in 0..20 { r.press(0); }
+        let covers: Vec<_> = r.shell.said.iter().filter(|l| l.contains("cover")).cloned().collect();
+        assert_eq!(covers, ["phone: a cover for the app, 256 x 256, BGRA8: ViceHook gave no texture"]);
+    }
+
+    #[test]
+    fn vises_answer_to_the_tile_is_told_with_its_number() {
+        use crate::vise::tests::{vise, Fake};
+        assert!(crate::vise::prepare());
+        let mut f = Fake::default();
+        (f.add, f.id) = (7, 0x5649_0001); // UNAVAILABLE with a number: the phone is closed
+        let p = &mut f as *mut Fake;
+        let mut t = ViseTile(vise(p));
+        assert_eq!(t.add().ok().as_deref(), Some("number 0x56490001, it waits for the phone to open"));
+        let said = t.said();
+        assert!(said.len() == 1 && said[0].contains("the tile's picture is made"), "{said:?}");
+        unsafe { (*p).add = 0; }
+        assert_eq!(t.add().ok().as_deref(), Some("number 0x56490001, taken while the phone is open"));
+        assert!(t.said().is_empty());
+    }
+
     // ---- with VISE's own tile
 
     #[test]
@@ -1501,7 +1591,8 @@ mod tests {
         hook(|h| h.vise.here = true);
         r.seconds(5);
         assert_eq!((count("add"), count("vise add"), hook(|h| h.vise.tile)), (0, 3, true)); // not now, not now, taken
-        assert_eq!(r.shell.said.len(), 1, "{:?}", r.shell.said);
+        assert_eq!(r.shell.said.len(), 2, "{:?}", r.shell.said); // asked for, taken
+        assert!(r.shell.said[0].contains("not taken yet") && r.shell.said[1].contains("picture; number 0x9)"), "{:?}", r.shell.said);
         // VISE writes the name under it: we put up none
         hook(|h| (h.open, h.vise.focused) = (true, true));
         r.seconds(3);
@@ -1510,7 +1601,8 @@ mod tests {
         hook(|h| h.vise.tile = false);
         r.seconds(2);
         assert_eq!((count("add"), count("vise add"), hook(|h| h.vise.tile)), (0, 4, true));
-        assert_eq!(r.shell.said.len(), 1, "{:?}", r.shell.said);
+        assert_eq!(r.shell.said.len(), 4, "{:?}", r.shell.said); // the phone opened, added again
+        assert!(r.shell.said[3].contains("is added again (VISE's"), "{:?}", r.shell.said);
     }
 
     #[test]

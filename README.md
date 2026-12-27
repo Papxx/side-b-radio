@@ -34,7 +34,7 @@ What is different here so far:
 
 * **Updates are off by default**, and only ever come from this repository, never from the original's.
 * **The log names the fork**: each game start in `vi_radio.log` begins with a line that says Side B Radio, its version, and
-  what it is based on.
+  what it is based on. Its lines have the time of day to the millisecond.
 * **Settings without a restart**: `live_settings = true` takes changes in `vi_radio.toml` over while the game runs (off by
   default).
 * **The station's volume from the controller**: `controller_volume = hold` or `up_down` (off by default).
