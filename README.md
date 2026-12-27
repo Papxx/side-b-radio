@@ -34,7 +34,7 @@ What is different here so far:
 
 * **Updates are off by default**, and only ever come from this repository, never from the original's.
 * **The log names the fork**: each game start in `vi_radio.log` begins with a line that says Side B Radio, its version, and
-  what it is based on.
+  what it is based on. Its lines have the time of day to the millisecond.
 * **Settings without a restart**: `live_settings = true` takes changes in `vi_radio.toml` over while the game runs (off by
   default).
 * **The station's volume from the controller**: `controller_volume = hold` or `up_down` (off by default).
@@ -193,6 +193,10 @@ VISE, which brings its own. Open the phone and pick its tile; the buttons are al
 | D-pad left / right | Previous / next song |
 | D-pad up / down | The station's volume, while it plays |
 | **B** (Circle) | Back |
+
+The tile has this fork's own picture with VISE; ViceHook's is always the game's grey placeholder. `phone_app_icon = false`
+gives VISE's tile that placeholder too, so that no picture of ours is made for it. This is for finding out where a crash
+comes from, not a remedy for one. It is read when the game starts.
 
 It also starts Spotify where there is no radio, as on foot. That music comes straight from Spotify, at the volume Spotify has
 on your PC and without the station's equalizer. It waits while your radio plays another station, the Spotify station takes

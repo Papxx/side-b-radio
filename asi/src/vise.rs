@@ -114,8 +114,8 @@ const PICTURE_NAMES: usize = 8;
 const LAUNCHES: usize = 8;
 
 /// VISE's table, and our tile on the phone. `id` 0: no tile; `key` 0: no picture made; `changes`: the phone's change
-/// counter as last seen.
-pub struct Vise { api: Api, id: u32, key: u64, label: CString, changes: u64 }
+/// counter as last seen; `refused`: the last answer to the picture, if it was no; `said`: for the log, vicehook.rs takes it.
+pub struct Vise { api: Api, id: u32, key: u64, label: CString, changes: u64, refused: Option<Status>, pub said: Vec<String> }
 
 /// VISE's table, if VISE is in this process, has published it, and it has all we use. None may only mean "not yet" (VISE
 /// publishes it while the game starts): ask again now and then, not every frame.
@@ -180,7 +180,7 @@ impl Vise {
             && api.phone_app_add.is_some() && api.phone_app_remove.is_some() && api.phone_is_open.is_some()
             && api.phone_app_poll.is_some() && api.picture_rgba.is_some() && api.phone_screen_state.is_some()
             && api.phone_overlay_set.is_some();
-        whole.then(|| Vise { api, id: 0, key: 0, label: CString::default(), changes: 0 })
+        whole.then(|| Vise { api, id: 0, key: 0, label: CString::default(), changes: 0, refused: None, said: Vec::new() })
     }
 
     /// Our tile on the phone's home screen, with the picture `icon` (icon(): 256x256, RGBA, rows from the top), which is
@@ -189,7 +189,11 @@ impl Vise {
     pub fn add(&mut self, name: &str, label: &str, icon: &[u8]) -> Result<State, Status> {
         let c = |s: &str| CString::new(s).map_err(|_| Status::INVALID_ARG);
         let (name_c, label_c) = (c(name)?, c(label)?);
-        if self.key == 0 { self.key = self.picture(name, icon)?; }
+        if self.key == 0 {
+            let made = self.picture(name, icon);
+            self.tell(made);
+            self.key = made?;
+        }
         let add = self.api.phone_app_add.ok_or(Status::INTERNAL)?;
         let mut id = 0;
         let s = Status(unsafe { add(self.api.ctx, name_c.as_ptr(), label_c.as_ptr(), self.key, &mut id) });
@@ -202,6 +206,24 @@ impl Vise {
         };
         (self.id, self.label) = (id, label_c);
         Ok(state)
+    }
+
+    /// add() with a picture the game has itself, by its key: none of ours is made or handed over.
+    pub fn add_stock(&mut self, name: &str, label: &str, key: u64) -> Result<State, Status> {
+        self.key = key;
+        self.add(name, label, &[])
+    }
+
+    /// For the log: the picture was made, or was not (asked again every second: once for each answer).
+    fn tell(&mut self, made: Result<u64, Status>) {
+        let was = std::mem::replace(&mut self.refused, made.err());
+        let size = format!("{} x {}, RGBA8", crate::icon::W, crate::icon::H);
+        match made {
+            // one mip: docs/ui/pictures.md, "Texture creation"
+            Ok(key) => self.said.push(format!("phone: the tile's picture is made: {size}, 1 mip, VISE's key {key:#x}")),
+            Err(e) if was != Some(e) => self.said.push(format!("phone: the tile's picture is not made, {size}: {e}")),
+            Err(_) => {}
+        }
     }
 
     /// The picture's key. A name the game still has from before VISE's core started again is refused as INVALID_ARG (the
@@ -223,6 +245,9 @@ impl Vise {
         }
         Err(Status::INVALID_ARG)
     }
+
+    /// Its number, as in vise.log; 0: none.
+    pub fn number(&self) -> u32 { self.id }
 
     /// VISE has our tile, as far as we know (opened() finds out). false: add() it.
     pub fn has_tile(&self) -> bool { self.id != 0 }
@@ -293,7 +318,7 @@ impl Vise {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::ffi::CStr;
     use std::mem::{offset_of, size_of};
@@ -303,10 +328,10 @@ mod tests {
     /// A VISE of our own behind the table: it answers as told and writes down every call. Its address is the table's
     /// ctx, so each test has its own.
     #[derive(Default)]
-    struct Fake {
-        calls: Vec<String>,
-        add: i32,            // status, and the number given out with it
-        id: u32,
+    pub(crate) struct Fake {
+        pub calls: Vec<String>,
+        pub add: i32,        // status, and the number given out with it
+        pub id: u32,
         launches: u32,
         poll: i32,
         remove: i32,
@@ -364,6 +389,8 @@ mod tests {
     }
     fn icon_of(first: u8) -> Vec<u8> { let mut v = vec![0; 256 * 256 * 4]; v[0] = first; v }
     fn calls(f: *mut Fake) -> Vec<String> { std::mem::take(unsafe { &mut (*f).calls }) }
+    /// Ours on that VISE, for vicehook.rs's tests.
+    pub(crate) fn vise(f: *mut Fake) -> Vise { Vise::from_table(table(unsafe { &mut *f })).unwrap() }
     /// A fake VISE with our tile on it as number 9.
     fn with_tile(f: &mut Fake) -> (Vise, *mut Fake) {
         f.id = 9;
@@ -425,6 +452,26 @@ mod tests {
         unsafe { (*p).add = 0; }
         assert_eq!(v.add(NAME, LABEL, &icon_of(7)), Ok(State::Added));
         assert_eq!(calls(p), ["add side-b-radio | Spotify Radio | 0x100c"]);
+    }
+
+    #[test]
+    fn the_log_says_when_the_picture_is_made_and_a_refusal_once() {
+        let mut f = Fake { id: 9, ..Default::default() };
+        let p = &mut f as *mut Fake;
+        let mut v = vise(p);
+        for _ in 0..3 { v.add(NAME, LABEL, &icon_of(7)).unwrap(); } // made once
+        let made = "phone: the tile's picture is made: 256 x 256, RGBA8, 1 mip, VISE's key 0x100c";
+        assert_eq!(v.said, [made]);
+        v.forget(); // VISE started again: a new one, with the same key
+        v.add(NAME, LABEL, &icon_of(7)).unwrap();
+        assert_eq!(v.said, [made, made]);
+        // asked again every second: only another answer is news
+        let mut v = vise(p);
+        unsafe { (*p).rgba = vec![7, 7, 7, 3, 3]; }
+        for _ in 0..5 { v.add(NAME, LABEL, &icon_of(7)).unwrap_err(); }
+        v.add(NAME, LABEL, &icon_of(7)).unwrap();
+        assert_eq!(v.said, ["phone: the tile's picture is not made, 256 x 256, RGBA8: 7 (unavailable)",
+                            "phone: the tile's picture is not made, 256 x 256, RGBA8: 3 (not supported)", made]);
     }
 
     #[test]

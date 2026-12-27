@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HMODULE, HINSTANCE, TRUE};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS};
 use windows_sys::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleFileNameExW, GetModuleInformation, MODULEINFO};
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows_sys::Win32::System::Threading::{CreateMutexW, CreateThread, GetCurrentProcess};
 
@@ -80,13 +81,21 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static mut INSTANCE: HANDLE = std::ptr::null_mut();
 
 /// Log file next to the DLL: vi_radio.log (append).
-pub fn log(msg: &str) {
+pub fn log(msg: &str) { log_at(&stamp(), msg); }
+/// The same for something that was a moment ago, with the stamp() of then (vicehook.rs say).
+pub(crate) fn log_at(stamp: &str, msg: &str) {
     let path = our_dir().join("vi_radio.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         // one write per line: two threads' lines do not mix (writeln! writes in pieces; the file is opened to append)
-        let _ = f.write_all(format!("{:>6} {}\n", t % 100000, msg).as_bytes());
+        let _ = f.write_all(format!("{stamp} {msg}\n").as_bytes());
     }
+}
+/// What a log line written now begins with: the Unix time's last five digits, as in the original's log (comments here
+/// name log lines by them), and the local time to the millisecond, to put it next to the runtime's and Windows' logs.
+pub(crate) fn stamp() -> String {
+    let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let t = unsafe { let mut t = std::mem::zeroed(); GetLocalTime(&mut t); t };
+    format!("{:>6} {:02}:{:02}:{:02}.{:03}", s % 100000, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds)
 }
 
 pub fn our_dir() -> std::path::PathBuf {
@@ -504,6 +513,23 @@ mod hello_tests {
         let l = super::hello(std::path::Path::new(r"D:\Games\mods"));
         assert!(l.starts_with(&format!("Side B Radio {} ", env!("CARGO_PKG_VERSION"))), "{l}");
         assert!(l.contains("fork of GTA VI Spotify Radio v0.3.5 by c4k3ss") && l.ends_with(r"loaded from D:\Games\mods"), "{l}");
+    }
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    #[test]
+    fn a_line_begins_with_the_seconds_and_the_local_time_to_the_millisecond() {
+        let unix = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let (before, s, after) = (unix(), super::stamp(), unix());
+        assert_eq!(s.len(), 19, "{s:?}"); // " 14924 14:03:27.123"
+        let seconds: u64 = s[..6].trim().parse().unwrap(); // as the original's lines
+        assert!((before..=after).any(|t| t % 100000 == seconds), "{s}");
+        let digits = |r: std::ops::Range<usize>| { assert!(s[r.clone()].bytes().all(|b| b.is_ascii_digit()), "{s}"); s[r].parse::<u64>().unwrap() };
+        let (h, m, sec, _ms) = (digits(7..9), digits(10..12), digits(13..15), digits(16..19));
+        assert_eq!((&s[6..7], &s[9..10], &s[12..13], &s[15..16]), (" ", ":", ":", "."), "{s}");
+        assert!(h < 24 && m < 60, "{s}");
+        assert!((before..=after).any(|t| t % 60 == sec), "{s}"); // no time zone is off by seconds
     }
 }
 
