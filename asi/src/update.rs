@@ -834,7 +834,7 @@ mod tests {
         let before = whole().len();
         check_now(dir, &dir.join("vi_radio.asi"), false);
         // other tests log too, but nothing about checking
-        String::from_utf8_lossy(&whole()[before..]).lines().filter(|l| l.contains("not checking")).map(|l| l[7..].to_string() + "\n").collect()
+        String::from_utf8_lossy(&whole()[before..]).lines().filter(|l| l.contains("not checking")).map(|l| l[crate::stamp().len() + 1..].to_string() + "\n").collect()
     }
 
     #[test]
