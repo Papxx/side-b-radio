@@ -66,6 +66,7 @@ cargo test --release --locked
 | `songs.rs`, `artists.rs` | Titel und Künstler im Rad; Künstler werden aus dem Spotify-Fenster gelesen |
 | `link.rs` | Verbindung zu Spotify (Start, Pause, nächster Titel) und die meisten Einstellungen aus `vi_radio.toml` |
 | `settings.rs` | Liest die Einstellungen für `link.rs`; `live_settings`: Änderungen im laufenden Spiel übernehmen |
+| `toml_file.rs` | Liest `vi_radio.toml` von der Platte (UTF-8 und UTF-16), für alle, die Einstellungen brauchen |
 | `player.rs` | Welche Musik-App die Station spielt (`player`): Spotify oder Deezer |
 | `inject.rs` | Spielt den Spotify-Ton über das Spiel ab; stellt Spotify selbst leise und wieder laut |
 | `eq.rs` | Bass und Höhen der Station (`bass_db`, `treble_db`) und die Presets (`eq_preset`), aufgerufen in `inject.rs` |

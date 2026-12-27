@@ -32,7 +32,7 @@ static CHOSEN: OnceLock<&'static Player> = OnceLock::new();
 /// The player of this run.
 pub fn get() -> &'static Player {
     CHOSEN.get_or_init(|| {
-        let toml = crate::settings::read(&crate::our_dir().join("vi_radio.toml")).unwrap_or_default();
+        let toml = crate::toml_file::read(&crate::our_dir()).unwrap_or_default();
         let (player, unknown) = chosen(&toml);
         if let Some(v) = unknown { crate::log(&format!("player: player = {v} does not exist and counts as spotify. There are: spotify, deezer")); }
         player

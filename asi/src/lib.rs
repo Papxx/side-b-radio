@@ -45,6 +45,7 @@ pub mod diag;
 pub mod files;
 pub mod art;
 pub mod update;
+mod toml_file;
 pub mod close;
 pub mod pad;
 mod hidpad;

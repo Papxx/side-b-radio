@@ -111,30 +111,25 @@ pub fn pressed_db(volume: f32, boost: f32, presses: i32) -> f32 {
     (station_db(volume, boost) + PRESS_DB * presses as f32).clamp(min, max)
 }
 
-/// vi_radio.toml's text, without the mark some editors put in front of UTF-8 (the first line would not be understood).
-pub fn read(path: &std::path::Path) -> std::io::Result<String> {
-    std::fs::read_to_string(path).map(|t| t.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(t))
-}
-
 /// Looks at vi_radio.toml for `live_settings`.
 pub struct Watch {
-    path: PathBuf,
+    dir: PathBuf,          // vi_radio.toml's
     next: Instant,
     taken: String,         // the text the settings in use came from
     seen: Option<String>,  // another text, read once so far
-    not_text: bool,        // the file is there, but not as UTF-8 (logged once)
+    not_text: bool,        // the file is there, but not text toml_file.rs reads (logged once)
 }
 
 impl Watch {
-    pub fn new(path: PathBuf, taken: String) -> Watch { Watch { path, next: Instant::now() + LOOK_EVERY, taken, seen: None, not_text: false } }
+    pub fn new(dir: PathBuf, taken: String) -> Watch { Watch { dir, next: Instant::now() + LOOK_EVERY, taken, seen: None, not_text: false } }
 
     /// The file's new text, once, when it changed.
     pub fn poll(&mut self) -> Option<String> {
         if Instant::now() < self.next { return None; }
         self.next = Instant::now() + LOOK_EVERY;
-        let read = read(&self.path);
+        let read = crate::toml_file::read(&self.dir);
         let not_text = matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::InvalidData);
-        if not_text && !self.not_text { crate::log("link: vi_radio.toml is not saved as UTF-8 text, so the settings stay as they were (Notepad: Save as, Encoding: UTF-8)"); }
+        if not_text && !self.not_text { crate::log("link: vi_radio.toml is not saved as text we can read, so the settings stay as they were (Notepad: Save as, Encoding: UTF-8)"); }
         self.not_text = not_text;
         self.look(read.ok())
     }
@@ -289,16 +284,15 @@ mod tests {
     fn the_file_is_read_at_most_every_half_second() {
         let dir = std::env::temp_dir().join(format!("vi_radio_settings_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("vi_radio.toml");
-        std::fs::write(&p, "album_art = true").unwrap();
-        let mut w = Watch::new(p, String::new());
+        std::fs::write(dir.join("vi_radio.toml"), "album_art = true").unwrap();
+        let mut w = Watch::new(dir.clone(), String::new());
         assert_eq!(w.poll(), None);                      // not due yet
         w.next = Instant::now();
         assert_eq!(w.poll(), None);                      // first look
         assert_eq!(w.poll(), None);                      // not due yet
         w.next = Instant::now();
         assert_eq!(w.poll().as_deref(), Some("album_art = true"));
-        // Notepad's other encodings: with a BOM the first line counts too, UTF-16 changes nothing and is told once
+        // Notepad's other encodings count too (toml_file.rs); a file that is not text changes nothing and is told once
         let mut save = |bytes: &[u8]| {
             std::fs::write(dir.join("vi_radio.toml"), bytes).unwrap();
             let mut got = None;
@@ -306,7 +300,8 @@ mod tests {
             (got, w.not_text)
         };
         assert_eq!(save(b"\xef\xbb\xbflive_settings = true"), (Some("live_settings = true".to_string()), false));
-        assert_eq!(save(b"\xff\xfea\0"), (None, true));
+        assert_eq!(save(b"\xff\xfeb\0=\x001\0"), (Some("b=1".to_string()), false));
+        assert_eq!(save(b"a\0"), (None, true));
         assert_eq!(save(b"album_art = false"), (Some("album_art = false".to_string()), false));
         let _ = std::fs::remove_dir_all(dir);
     }

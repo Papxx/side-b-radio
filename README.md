@@ -115,12 +115,12 @@ process, or the game ending or restarting itself from its own menu, Spotify stay
 start; raise it in Windows' volume mixer meanwhile.
 
 Settings go in a `vi_radio.toml` text file next to `vi_radio.asi`, one per line, e.g. `album_art = true`. All are
-optional; the ones below are explained where they matter.
+optional; the ones below are explained where they matter. You make this file yourself, in Notepad for example (UTF-8 and
+UTF-16 both work); if it can't be read, `vi_radio.log` says so, the defaults are used and nothing updates.
 
 **Changing settings while you play** (new in this fork): with `live_settings = true` in `vi_radio.toml` when the game
 starts, later changes to the file work about a second after you save it. `vi_radio.log` says what was taken over. The two
-settings for local files and the update settings still need a game start, and so does turning `live_settings` on. Save the
-file as UTF-8 (Notepad's default).
+settings for local files and the update settings still need a game start, and so does turning `live_settings` on.
 
 Keep Spotify's **Normalize volume** on (Settings > Playback, level *Normal*): songs then come out as loud as the
 game's. With normalization off everything plays louder.
