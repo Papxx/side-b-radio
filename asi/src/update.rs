@@ -844,9 +844,14 @@ mod tests {
         let went_on = logged_by_check(&dir, Some(b"auto_update = on\n"));
         assert!(went_on.starts_with("update: vi_radio_update.txt cannot be read"), "{went_on}");
         // this fork's default is off, and nothing is said about the file
-        assert!(logged_by_check(&dir, None).contains("auto_update is off (the default"), "no file");
+        let off = logged_by_check(&dir, None);
+        assert!(off.contains("auto_update is off (the default") && off.lines().count() == 1, "no file: {off}");
+        // `on` shows that the first line was read: `off` would look the same as a file that was not
+        for (what, bytes) in encodings("auto_update = on\nvolume_db = 4\n") {
+            assert_eq!(logged_by_check(&dir, Some(&bytes)), went_on, "{what}");
+        }
         for (what, bytes) in encodings("auto_update = off\nvolume_db = 4\n") {
-            assert_eq!(logged_by_check(&dir, Some(&bytes)), "update: auto_update = off in vi_radio.toml; not checking\n", "{what}");
+            assert_eq!(logged_by_check(&dir, Some(&bytes)), off, "{what}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -96,7 +96,8 @@ And with `album_art = true`, showing the cover of the song:
 
 ## Install
 
-**This fork has no release yet.** Until its first one, [build it from source](#building-from-source) and go on with step 2.
+**Only a test version is out so far** (a release candidate, `-rc` in its name). Its release notes say what has been tried in
+the game and what has not.
 
 1. Download `vi_radio.zip` from [Releases](../../releases) and check its SHA-256 against `SHA256SUMS.txt`.
 2. Close the game.
