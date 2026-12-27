@@ -141,7 +141,8 @@ Nur nach ausdrücklichem OK.
 
 1. Version in `asi/Cargo.toml` und `asi/Cargo.lock` erhöhen. Nur Zahlen wie `1.2.3` oder `1.2.3-rc.1`; andere Formen
    versteht der Updater nicht.
-2. Text in `.github/release-notes/v<Version>.md` schreiben, bauen, testen, committen.
+2. Text in `.github/release-notes/v<Version>.md` schreiben, bauen, testen, committen. Beim ersten Release den Satz
+   „This fork has no release yet“ aus der README nehmen.
 3. Commit hochladen, dann nur diesen Tag: `git tag v1.2.3` und `git push origin v1.2.3`. Der Tag muss zur Version in
    `Cargo.toml` passen, sonst bricht `release.yml` ab.
 4. GitHub baut, testet und veröffentlicht. In einem Fork müssen Actions eventuell erst eingeschaltet werden: Repository

@@ -39,7 +39,8 @@ What is different here so far:
   default).
 * **The station's volume from the controller**: `controller_volume = hold` or `up_down` (off by default).
 * **What the buttons do, on the wheel**: `wheel_hints = true` (off by default).
-* **A Spotify app on the phone in the game**, also for music on foot: `phone_app = true` (off by default).
+* **A Spotify app on the phone in the game**, also for music on foot: `phone_app = true` (off by default; new and
+  little tested so far).
 * **Deezer instead of Spotify**: `player = deezer` (not tried in the game with this fork yet).
 * **Bass and treble** for the Spotify station: `bass_db` and `treble_db`, or a ready-made `eq_preset` (off by default: the
   original's sound).
@@ -94,6 +95,8 @@ And with `album_art = true`, showing the cover of the song:
 * **Windows 11**. Windows 10 is untested: capturing one app's audio needs a recent Windows.
 
 ## Install
+
+**This fork has no release yet.** Until its first one, [build it from source](#building-from-source) and go on with step 2.
 
 1. Download `vi_radio.zip` from [Releases](../../releases) and check its SHA-256 against `SHA256SUMS.txt`.
 2. Close the game.
