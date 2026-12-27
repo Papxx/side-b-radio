@@ -149,19 +149,27 @@ trait Tile {
     fn chosen(&mut self) -> Chosen;
     /// It has the focus, or had it last: also true while the phone is closed.
     fn focused(&mut self) -> bool;
-    /// It has our name and picture.
+    /// It has our name (VISE's; which picture: own_icon).
     fn named(&self) -> bool;
+    /// Which tile it is, for the log.
+    fn which(&self) -> &'static str { if self.named() { "VISE's, with our name and picture" } else { "ViceHook's, a grey one" } }
     fn phone_open(&self) -> bool { true }
     /// Our app is over the home screen from now on, or no more: once each time.
     fn claim(&mut self, _on: bool) {}
 }
 
-/// VISE's (vise.rs).
-struct ViseTile(crate::vise::Vise);
+/// VISE's (vise.rs), with our own picture or without it (own_icon).
+struct ViseTile(crate::vise::Vise, bool);
 impl Tile for ViseTile {
     fn add(&mut self) -> Result<String, Refused> {
-        let Some(icon) = crate::vise::icon() else { return Err(Refused::Never("no picture".into())) };
-        match self.0.add(crate::vise::NAME, &crate::phone_screen::app_name(), icon) {
+        let (name, label) = (crate::vise::NAME, crate::phone_screen::app_name());
+        let added = if self.1 {
+            let Some(icon) = crate::vise::icon() else { return Err(Refused::Never("no picture".into())) };
+            self.0.add(name, &label, icon)
+        } else {
+            self.0.add_stock(name, &label, ICON) // VISE refuses 0, "no picture"; a picture of the game's is allowed (docs/ui/phone.md)
+        };
+        match added {
             Ok(state) => Ok(format!("number {:#010x}, {}", self.0.number(), match state {
                 crate::vise::State::Added => "taken while the phone is open",
                 crate::vise::State::Queued => "it waits for the phone to open",
@@ -177,6 +185,7 @@ impl Tile for ViseTile {
     fn chosen(&mut self) -> Chosen { if self.0.opened() { Chosen::Ours("VISE's launch") } else { Chosen::Nothing } }
     fn focused(&mut self) -> bool { self.0.focused() }
     fn named(&self) -> bool { true }
+    fn which(&self) -> &'static str { if self.1 { "VISE's, with our name and picture" } else { "VISE's, with our name and the game's grey picture" } }
     fn phone_open(&self) -> bool { self.0.phone_open() }
     fn claim(&mut self, on: bool) { self.0.claim(on); } // refused: the phone may turn a page under the app, no more
 }
@@ -595,7 +604,7 @@ impl Shell {
             self.tile = Box::new(HookTile::new(self.api)); // in a second
         } else if let Ok(answer) = added {
             self.refused = None;
-            let which = if self.tile.named() { "VISE's, with our name and picture" } else { "ViceHook's, a grey one" };
+            let which = self.tile.which();
             let again = if had { " again" } else { "" };
             self.said.push(format!("phone: the app's tile is added{again} ({which}; {answer}): it is there when the phone is opened next"));
         } else if now.saturating_duration_since(*self.refused.get_or_insert(now)) >= Duration::from_secs(60) && !std::mem::replace(&mut self.told[0], true) {
@@ -741,7 +750,7 @@ extern "C" fn script() {
     let Some(&api) = API.get() else { return };
     let ours = Ours { press: crate::phone::press, now: crate::phone::now, cover_id: crate::phone::cover_id, cover: crate::phone::cover,
                       open: |open| crate::phone::OPEN.store(open, Ordering::SeqCst),
-                      vise: || crate::vise::connect().map(|v| Box::new(ViseTile(v)) as Box<dyn Tile>) };
+                      vise: || crate::vise::connect().map(|v| Box::new(ViseTile(v, OWN_ICON.load(Ordering::SeqCst))) as Box<dyn Tile>) };
     run_script(&CONTROL, Shell::new(api, ours), &|ms| unsafe { (api.script_wait)(ms) }, &say);
 }
 
@@ -806,6 +815,10 @@ pub fn stop() {
 /// link.rs: `phone_app`, at the start and whenever it changes. While it was never on, ViceHook is not looked for.
 pub fn configure(on: bool) { CONTROL.wanted.store(on, Ordering::SeqCst); }
 
+/// link.rs, at the start: `phone_app_icon`. false: VISE's tile gets the game's grey picture, as ViceHook's always has.
+pub fn own_icon(on: bool) { OWN_ICON.store(on, Ordering::SeqCst); }
+static OWN_ICON: AtomicBool = AtomicBool::new(true);
+
 /// The script's log lines, each with its time: poll() writes them, so that the game does not wait for the file.
 static SAID: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 fn said() -> std::sync::MutexGuard<'static, Vec<(String, String)>> { SAID.lock().unwrap_or_else(|p| p.into_inner()) }
@@ -853,7 +866,7 @@ pub fn poll() {
         Ok(api) => {
             let v = api.get_hook_version.map_or(0, |f| unsafe { f() }); // 0xMMmmpp
             crate::log(&format!("phone: ViceHook {}.{}.{}{} found", v >> 16, v >> 8 & 0xFF, v & 0xFF, if api.vise { " (VISE's)" } else { "" }));
-            if api.vise { crate::vise::prepare(); } // the tile's picture is decoded here: that waits, and the script must not
+            if api.vise && OWN_ICON.load(Ordering::SeqCst) { crate::vise::prepare(); } // the tile's picture is decoded here: that waits, and the script must not
             let _ = API.set(api);
             CONTROL.script.store(REGISTERED, Ordering::SeqCst);
             unsafe { (api.script_register)(crate::OUR_MODULE, script); }
@@ -1571,13 +1584,31 @@ mod tests {
         let mut f = Fake::default();
         (f.add, f.id) = (7, 0x5649_0001); // UNAVAILABLE with a number: the phone is closed
         let p = &mut f as *mut Fake;
-        let mut t = ViseTile(vise(p));
+        let mut t = ViseTile(vise(p), true);
         assert_eq!(t.add().ok().as_deref(), Some("number 0x56490001, it waits for the phone to open"));
         let said = t.said();
         assert!(said.len() == 1 && said[0].contains("the tile's picture is made"), "{said:?}");
         unsafe { (*p).add = 0; }
         assert_eq!(t.add().ok().as_deref(), Some("number 0x56490001, taken while the phone is open"));
         assert!(t.said().is_empty());
+        assert_eq!(t.which(), "VISE's, with our name and picture");
+    }
+
+    #[test]
+    fn without_our_own_picture_vise_is_never_given_one() {
+        use crate::vise::tests::{vise, Fake};
+        assert!(crate::vise::prepare()); // even if there is one
+        let mut f = Fake::default();
+        (f.add, f.id) = (7, 0x5649_0001);
+        let p = &mut f as *mut Fake;
+        let mut t = ViseTile(vise(p), false);
+        assert_eq!(t.add().ok().as_deref(), Some("number 0x56490001, it waits for the phone to open"));
+        // the tile, with our name and the game's own placeholder: no picture before it
+        let add = format!("add side-b-radio | {} | {ICON:#x}", crate::phone_screen::app_name());
+        assert_eq!(unsafe { &(*p).calls }, &[add]);
+        assert!(t.said().is_empty());
+        assert!(t.named());
+        assert_eq!(t.which(), "VISE's, with our name and the game's grey picture");
     }
 
     // ---- with VISE's own tile

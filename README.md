@@ -191,6 +191,10 @@ VISE, which brings its own. Open the phone and pick its tile; the buttons are al
 | D-pad up / down | The station's volume, while it plays |
 | **B** (Circle) | Back |
 
+The tile has this fork's own picture with VISE; ViceHook's is always the game's grey placeholder. `phone_app_icon = false`
+gives VISE's tile that placeholder too, so that no picture of ours is made for it. This is for finding out where a crash
+comes from, not a remedy for one. It is read when the game starts.
+
 It also starts Spotify where there is no radio, as on foot. That music comes straight from Spotify, at the volume Spotify has
 on your PC and without the station's equalizer. It waits while your radio plays another station, the Spotify station takes
 it over, and closing the game window pauses it. If the game ends or restarts from its own menu or crashes, it plays on: pause

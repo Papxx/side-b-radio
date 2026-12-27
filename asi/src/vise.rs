@@ -208,6 +208,12 @@ impl Vise {
         Ok(state)
     }
 
+    /// add() with a picture the game has itself, by its key: none of ours is made or handed over.
+    pub fn add_stock(&mut self, name: &str, label: &str, key: u64) -> Result<State, Status> {
+        self.key = key;
+        self.add(name, label, &[])
+    }
+
     /// For the log: the picture was made, or was not (asked again every second: once for each answer).
     fn tell(&mut self, made: Result<u64, Status>) {
         let was = std::mem::replace(&mut self.refused, made.err());

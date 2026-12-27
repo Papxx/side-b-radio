@@ -202,6 +202,8 @@ fn run() {
     if l.continuous { log("link: continuous_playback = true: once the station has played, Spotify plays on (unheard) while you are away from it"); }
     if !l.set.controller_skip { log("link: controller_skip = false: no skipping from the controller"); }
     crate::pad::configure(l.set.controller_skip, l.set.volume_buttons());
+    if !l.set.phone_app_icon { log("link: phone_app_icon = false: the phone app's tile has the game's grey picture, and none of ours is made"); }
+    crate::vicehook::own_icon(l.set.phone_app_icon); // before the app is wanted
     crate::vicehook::configure(l.set.phone_app);
     let world = l.set.world_radios;
     WORLD_RADIOS.store(world, Ordering::Relaxed);

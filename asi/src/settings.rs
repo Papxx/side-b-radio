@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// Read once at the game's start (link.rs run: Loud; update.rs; player.rs): a change waits for the next one, and the log says so.
-const AT_START: [&str; 5] = ["normalize_local_files", "local_files_lufs", "auto_update", "auto_update_rc", "player"];
+const AT_START: [&str; 6] = ["normalize_local_files", "local_files_lufs", "auto_update", "auto_update_rc", "player", "phone_app_icon"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -27,9 +27,10 @@ pub struct Settings {
     pub controller_volume: String,
     pub wheel_hints: bool,
     pub phone_app: bool,
+    pub phone_app_icon: bool,
     pub world_radios: bool,
     pub live_settings: bool,
-    at_start: [Option<String>; 5], // the values of AT_START as written
+    at_start: [Option<String>; 6], // the values of AT_START as written
 }
 
 impl Settings {
@@ -54,6 +55,7 @@ impl Settings {
             controller_volume: name("controller_volume"),
             wheel_hints: on("wheel_hints", false),
             phone_app: on("phone_app", false),
+            phone_app_icon: on("phone_app_icon", true),
             world_radios: on("world_radios", false),
             live_settings: on("live_settings", false),
             at_start: AT_START.map(|key| toml_value(toml, key)),
@@ -159,10 +161,22 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_app_is_off_and_its_own_picture_on_unless_the_file_says_otherwise() {
+        for toml in ["", "# phone_app = true\n# phone_app_icon = false", "phone_app = maybe\nphone_app_icon = maybe", "phone_ap = true\nphone_app_icons = false"] {
+            let s = Settings::parse(toml);
+            assert_eq!((s.phone_app, s.phone_app_icon), (false, true), "{toml}");
+        }
+        let s = Settings::parse("phone_app = true\nphone_app_icon = false");
+        assert_eq!((s.phone_app, s.phone_app_icon), (true, false));
+        // a picture that was made stays with VISE until the game ends
+        assert_eq!(Settings::parse("phone_app = true").changes(&s), (vec![], vec!["phone_app_icon"]));
+    }
+
+    #[test]
     fn defaults_are_the_originals() {
         let s = Settings::parse("");
         assert_eq!(s, Settings { volume_db: 0.0, eq_preset: "off".into(), bass_db: 0.0, treble_db: 0.0, album_art: false, pause_on_start: true, continuous_playback: false,
-                                 controller_skip: true, controller_volume: "off".into(), wheel_hints: false, phone_app: false, world_radios: false, live_settings: false, at_start: [const { None }; 5] });
+                                 controller_skip: true, controller_volume: "off".into(), wheel_hints: false, phone_app: false, phone_app_icon: true, world_radios: false, live_settings: false, at_start: [const { None }; 6] });
         assert_eq!(Settings::parse("volume_db = loud\nbass_db = much\nalbum_art = maybe\n# live_settings = true"), s); // not understood: the default
     }
 
@@ -172,7 +186,7 @@ mod tests {
                                  controller_skip = false\nworld_radios = true\nlive_settings = true\nauto_update = ask");
         assert_eq!(s, Settings { volume_db: -3.5, eq_preset: "off".into(), bass_db: 4.0, treble_db: -2.5, album_art: true,
                                  pause_on_start: false, continuous_playback: true, controller_skip: false,
-                                 controller_volume: "off".into(), wheel_hints: false, phone_app: false, world_radios: true, live_settings: true, at_start: [None, None, Some("ask".into()), None, None] });
+                                 controller_volume: "off".into(), wheel_hints: false, phone_app: false, phone_app_icon: true, world_radios: true, live_settings: true, at_start: [None, None, Some("ask".into()), None, None, None] });
     }
 
     #[test]
