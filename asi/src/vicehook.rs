@@ -104,6 +104,7 @@ exports! {
         layer_begin = "layerBegin": fn(i32) -> i32;
         layer_end = "layerEnd": fn();
         draw_rect = "drawRect": fn(f32, f32, f32, f32, u32);
+        draw_gradient = "drawGradient": fn(f32, f32, f32, f32, u32, u32, i32, f32, f32);
         draw_text_font = "drawTextFont": fn(*const c_char, f32, f32, f32, u32, i32, i32);
         draw_poly = "drawPoly": fn(*const f32, i32, u32);
         draw_image = "drawImage": fn(i32, f32, f32, f32, f32, f32);
@@ -369,9 +370,27 @@ impl Covers {
 
 /// Text is measured at this size, a fraction of the window's height: large, as ViceHook makes no text smaller than 6 pixels.
 const MEASURE: f32 = 0.1;
-/// Where VISE draws the phone's layer: its width and height as fractions of the window's
-/// (src/core/include/vise/game_ui_runtime.hpp, phone_screen_w_bits and phone_screen_h_bits).
-const VISE_SCREEN: (f32, f32) = (0.175, 0.485);
+/// Where VISE draws the phone's layer: x, y, width and height as fractions of the window's
+/// (src/core/include/vise/game_ui_runtime.hpp, phone_screen_x_bits and the next three).
+const VISE_SCREEN: Place = Place { x: 0.775, y: 0.445, w: 0.175, h: 0.485 };
+/// Where the app's screen is to be there: its right and lower edge, and its height. VISE cannot draw on the phone's glass
+/// (docs/ui/phone.md), and its rectangle is wider than a phone and covers what the game writes at the bottom right about
+/// the buttons.
+const CARD: (f32, f32, f32) = (0.94, 0.815, 0.622);
+
+/// Where the app's screen goes, in the units of the layer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Place { x: f32, y: f32, w: f32, h: f32 }
+/// The original's layer is the phone's own screen. VISE does not cut off what goes beyond its rectangle
+/// (compat_overlay.cpp append_transformed), so ours is a phone's 512 x 1024 at its own place.
+fn place(vise: bool, window: Option<(f32, f32)>) -> Place {
+    if !vise { return Place { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }; }
+    let (w, h) = window.filter(|(w, h)| *w > 0.0 && *h > 0.0).unwrap_or((1920.0, 1080.0));
+    let (right, low, high) = CARD;
+    let wide = high * 512.0 / 1024.0 * h / w;
+    let v = VISE_SCREEN;
+    Place { x: (right - wide - v.x) / v.w, y: (low - high - v.y) / v.h, w: wide / v.w, h: high / v.h }
+}
 
 /// What turns a width measured at MEASURE into the phone's, but for the text's size. None: the window's size is not known.
 ///
@@ -379,9 +398,8 @@ const VISE_SCREEN: (f32, f32) = (0.175, 0.485);
 /// (src/overlay.cpp; VISE's vicehook_raster.cpp measure_text_width). On the phone it is to be a fraction of its screen's
 /// width, with a size of its screen's height. A text's width goes with its height, so, all in pixels:
 ///   phone = measured / MEASURE * size * (window's width / height) * (screen's height / width)
-/// The original's screen is 512 x 1024. VISE's is a part of the window, whose size cancels out.
-fn per_measured(vise: bool, window: Option<(f32, f32)>) -> Option<f32> {
-    if vise { return Some(VISE_SCREEN.1 / VISE_SCREEN.0 / MEASURE); }
+/// The screen is 512 x 1024 on both (place).
+fn per_measured(window: Option<(f32, f32)>) -> Option<f32> {
     let (w, h) = window.filter(|(w, h)| *w > 0.0 && *h > 0.0)?;
     Some(1024.0 / 512.0 * w / h / MEASURE)
 }
@@ -477,7 +495,9 @@ struct Shell {
     up: View,                 // what of ours is on the phone
     up_due: Option<Instant>,
     layers: [i32; 2],         // ViceHook's numbers of ours, the name's and the app's (0: none yet)
-    drawn: Option<(Now, Option<i32>, bool)>, // what is on the app's: the song, its cover's texture, PlayStation names
+    drawn: Option<(Now, Option<i32>, bool, Place)>, // what is on the app's: the song, its cover's texture, PlayStation names
+    tint: u32,                // the last cover's colour
+    window: Option<(f32, f32)>, // the game's, as last seen: `widths` are measured for it
     covers: Covers,
     widths: Widths,
 }
@@ -486,7 +506,7 @@ impl Shell {
     fn new(api: Api, ours: Ours) -> Shell {
         Shell { api, ours, tile: Box::new(HookTile::new(api)), vise: api.vise.then_some(None), removing: None,
                 state: State::default(), said: Vec::new(), off: false, has_tile: false, tile_due: None, refused: None, told: [false; 2],
-                hooks: Hooks::default(), call: false, call_due: None, up: View::Nothing, up_due: None, layers: [0; 2], drawn: None,
+                hooks: Hooks::default(), call: false, call_due: None, up: View::Nothing, up_due: None, layers: [0; 2], drawn: None, tint: 0, window: None,
                 covers: Covers::default(), widths: Widths::default() }
     }
 
@@ -591,7 +611,7 @@ impl Shell {
         // up_due: the app is put up again then, or a name that was refused is tried again
         let waits = self.up_due.is_some_and(|t| now < t);
         if view == self.up && (waits || self.up_due.is_none()) || view == View::Name && self.up == View::Nothing && waits { return true; }
-        if view == View::Name && self.layers[0] == 0 { self.layers[0] = self.record(0, &crate::phone_screen::name(), None); }
+        if view == View::Name && self.layers[0] == 0 { self.layers[0] = self.record(0, &crate::phone_screen::name(), None, place(false, None)); }
         let layer = match view { View::Nothing => 0, View::Name => self.layers[0], View::App => self.layers[1] };
         if layer != 0 && self.put(layer) {
             let was = std::mem::replace(&mut self.up, view);
@@ -616,7 +636,11 @@ impl Shell {
     /// The app's screen, drawn again only when something on it changed.
     fn draw_app(&mut self) {
         let api = self.api;
-        let cover = self.covers.show((self.ours.cover_id)(), &|| (self.ours.cover)().map(|c| crate::phone_screen::cover_pixels(&c.1)), &|old, px| {
+        let tint = std::cell::Cell::new(self.tint);
+        let cover = self.covers.show((self.ours.cover_id)(), &|| (self.ours.cover)().map(|c| {
+            tint.set(crate::phone_screen::tint(&c.1));
+            crate::phone_screen::cover_pixels(&c.1)
+        }), &|old, px| {
             const SIDE: i32 = 256; // phone::cover
             if px.len() != (SIDE * SIDE) as usize { return None; }
             // refused: the number is not known any more (VISE's drops the oldest of many), so a new one
@@ -625,34 +649,43 @@ impl Shell {
             Some(unsafe { (api.create_texture_from_pixels)(px.as_ptr(), SIDE, SIDE) }).filter(|&t| t >= i32::from(api.vise))
         });
         let sony = unsafe { (api.get_pad_kind)() } == 2; // main.h VH_PAD_PLAYSTATION
-        let want = ((self.ours.now)(), cover, sony);
+        self.tint = tint.get();
+        if let Some(w) = window().filter(|w| self.window != Some(*w)) { (self.window, self.widths) = (Some(w), Widths::default()); }
+        let place = place(api.vise, self.window);
+        let want = ((self.ours.now)(), cover, sony, place);
         if self.layers[1] != 0 && self.drawn.as_ref() == Some(&want) { return; }
-        let per = per_measured(api.vise, window());
+        let per = per_measured(self.window);
         let measure = |text: &str| {
             let t = c_text(text);
             // font 0 is the one record() draws with, and the only one of getTextWidth
             if let Some(f) = api.get_text_width_font { return unsafe { f(t.as_ptr(), MEASURE, 0) }; }
             api.get_text_width.map_or(0.0, |f| unsafe { f(t.as_ptr(), MEASURE) })
         };
+        let look = crate::phone_screen::Look { cover: cover.map(|_| self.tint), sony, card: api.vise };
         let widths = std::cell::RefCell::new(&mut self.widths);
-        let all = crate::phone_screen::screen(&want.0, cover.is_some(), sony, &|text, size| widths.borrow_mut().get(text, size, per, &measure));
-        self.layers[1] = self.record(self.layers[1], &all, cover);
+        let all = crate::phone_screen::screen(&want.0, &look, &|text, size| widths.borrow_mut().get(text, size, per, &measure));
+        self.layers[1] = self.record(self.layers[1], &all, cover, place);
         self.drawn = Some(want);
     }
 
-    /// Records a layer (0: a new one); its number, 0 when there is none.
-    fn record(&self, layer: i32, all: &[Draw], cover: Option<i32>) -> i32 {
+    /// Records a layer (0: a new one) with the screen at `to`; its number, 0 when there is none.
+    fn record(&self, layer: i32, all: &[Draw], cover: Option<i32>, to: Place) -> i32 {
         let api = &self.api;
+        let (px, py) = (|x: &f32| to.x + x * to.w, |y: &f32| to.y + y * to.h);
         unsafe {
             let mut n = (api.layer_begin)(layer);
             if n < 1 && layer != 0 { n = (api.layer_begin)(0); } // the old one is gone
             if n < 1 { return 0; }
             for d in all {
                 match d {
-                    Draw::Rect { x, y, w, h, rgba } => (api.draw_rect)(*x, *y, *w, *h, *rgba),
-                    Draw::Text { text, x, y, size, rgba, align } => (api.draw_text_font)(c_text(text).as_ptr(), *x, *y, *size, *rgba, *align, 0),
-                    Draw::Poly { xy, rgba } => (api.draw_poly)(xy.as_ptr().cast(), xy.len() as i32, *rgba),
-                    Draw::Cover { x, y, w, h } => if let Some(t) = cover { (api.draw_image)(t, *x, *y, *w, *h, 1.0) },
+                    Draw::Rect { x, y, w, h, rgba } => (api.draw_rect)(px(x), py(y), w * to.w, h * to.h, *rgba),
+                    Draw::Text { text, x, y, size, rgba, align } => (api.draw_text_font)(c_text(text).as_ptr(), px(x), py(y), size * to.h, *rgba, *align, 0),
+                    Draw::Fade { x, y, w, h, r, from, to: down } => (api.draw_gradient)(px(x), py(y), w * to.w, h * to.h, *from, *down, 0, r * to.h, 0.0),
+                    Draw::Poly { xy, rgba } => {
+                        let xy: Vec<[f32; 2]> = xy.iter().map(|[x, y]| [px(x), py(y)]).collect();
+                        (api.draw_poly)(xy.as_ptr().cast(), xy.len() as i32, *rgba)
+                    }
+                    Draw::Cover { x, y, w, h } => if let Some(t) = cover { (api.draw_image)(t, px(x), py(y), w * to.w, h * to.h, 1.0) },
                 }
             }
             (api.layer_end)();
@@ -1122,19 +1155,34 @@ mod tests {
     }
 
     #[test]
+    fn over_the_game_it_has_a_phones_shape_and_leaves_the_games_hints_free() {
+        assert_eq!(place(false, Some((1920.0, 1080.0))), Place { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }); // the phone's own picture
+        assert_eq!(place(true, None), place(true, Some((1920.0, 1080.0))));
+        for (w, h) in [(1920.0, 1080.0), (3840.0, 2160.0), (2560.0, 1600.0), (3440.0, 1440.0), (5120.0, 1440.0), (1280.0, 1024.0)] {
+            let p = place(true, Some((w, h)));
+            // VISE's rectangle in the window: x 0.775, y 0.445, 0.175 wide, 0.485 high
+            let (l, t) = ((0.775 + p.x * 0.175) * w, (0.445 + p.y * 0.485) * h);
+            let (pw, ph) = (p.w * 0.175 * w, p.h * 0.485 * h);
+            assert!((pw * 2.0 - ph).abs() < 0.5, "{w} {h}: {pw} x {ph}"); // 512 x 1024
+            assert!(ph > 0.6 * h, "{ph}");
+            // the phone drawn around it too: in the window, and above the buttons the game shows at the bottom right
+            let margin = 34.0 / 1024.0 * ph;
+            assert!(l - margin > w / 2.0 && l + pw + margin < 0.97 * w && t - margin > 0.0 && t + ph + margin < 0.85 * h, "{w} {h}: {l} {t}");
+        }
+    }
+
+    #[test]
     fn a_width_measured_for_the_window_is_the_phones() {
         // a font whose letters are 0.6 of its height wide, measured as ViceHook does: pixels at that size / the window's width
         let measured = |n: f32, win: (f32, f32)| n * 0.6 * MEASURE * win.1 / win.0;
         for win in [(1920.0, 1080.0), (3440.0, 1440.0), (1280.0, 1024.0)] {
             // upstream: the phone's picture, 512 x 1024
-            let w = measured(10.0, win) * per_measured(false, Some(win)).unwrap() * 0.04;
+            // VISE: a part of the window in the same shape
+            let w = measured(10.0, win) * per_measured(Some(win)).unwrap() * 0.04;
             assert!((w - 10.0 * 0.6 * 0.04 * 1024.0 / 512.0).abs() < 1e-4, "{win:?} {w}");
-            // VISE: 0.175 x 0.485 of the window
-            let w = measured(10.0, win) * per_measured(true, None).unwrap() * 0.04;
-            assert!((w - 10.0 * 0.6 * 0.04 * 0.485 * win.1 / (0.175 * win.0)).abs() < 1e-4, "{win:?} {w}");
         }
-        assert_eq!(per_measured(false, None), None);
-        assert_eq!(per_measured(false, Some((0.0, 1080.0))), None);
+        assert_eq!(per_measured(None), None);
+        assert_eq!(per_measured(Some((0.0, 1080.0))), None);
         assert_eq!(c_text("No\0Idea").as_c_str(), c"No Idea");
     }
 
@@ -1163,7 +1211,7 @@ mod tests {
     struct Hook {
         calls: Vec<String>, tiles: Vec<u32>, room: bool, focused: u32, open: bool, pad: Option<u16>, call: i32, holds: u32,
         layers: i32, recording: i32, screen: i32, shows: bool, textures: i32, subscribed: i32, pressed: Vec<Press>, now: Now, cover: Option<u64>, bug: bool, has_pad: bool,
-        event: Option<(Handler, *mut c_void)>, vise: Vise,
+        event: Option<(Handler, *mut c_void)>, vise: Vise, fades: Vec<[f32; 5]>,
     }
     /// And a VISE with its own tile: what it answers, and what it was asked.
     #[derive(Default)]
@@ -1211,6 +1259,10 @@ mod tests {
         }
         extern "C" fn end() { hook(|h| { assert_ne!(h.recording, 0); h.recording = 0 }) }
         extern "C" fn rect(_: f32, _: f32, _: f32, _: f32, _: u32) { hook(|h| assert_ne!(h.recording, 0)) }
+        extern "C" fn gradient(x: f32, y: f32, w: f32, h: f32, _: u32, _: u32, across: i32, r: f32, line: f32) {
+            assert_eq!((across, line), (0, 0.0));
+            hook(|h_| { assert_ne!(h_.recording, 0); h_.fades.push([x, y, w, h, r]) })
+        }
         extern "C" fn text(t: *const c_char, _: f32, _: f32, _: f32, _: u32, _: i32, font: i32) {
             assert_eq!(font, 0);
             hook(|h| { assert_ne!(h.recording, 0); h.calls.push(format!("text {}", unsafe { CStr::from_ptr(t) }.to_str().unwrap())) })
@@ -1218,7 +1270,7 @@ mod tests {
         extern "C" fn poly(xy: *const f32, n: i32, _: u32) {
             assert!((3..=64).contains(&n)); // main.h
             let xy = unsafe { std::slice::from_raw_parts(xy, 2 * n as usize) };
-            assert!(xy.iter().all(|v| (0.0..=1.0).contains(v)), "{xy:?}");
+            assert!(hook(|h| h.vise.here) || xy.iter().all(|v| (0.0..=1.0).contains(v)), "{xy:?}");
             hook(|h| h.calls.push("poly".into()))
         }
         extern "C" fn image(t: i32, _: f32, _: f32, _: f32, _: f32, _: f32) { hook(|h| h.calls.push(format!("image {t}"))) }
@@ -1234,7 +1286,7 @@ mod tests {
         }
         Api { script_register: register, script_unregister: unregister, script_wait: wait, phone_app_add: add, phone_app_remove: remove, phone_app_shown: shown,
               phone_focused_app: focused, phone_screen_show: show, phone_screen_open: open, event_subscribe: subscribe, event_unsubscribe: unsubscribe,
-              layer_begin: begin, layer_end: end, draw_rect: rect, draw_text_font: text, draw_poly: poly, draw_image: image,
+              layer_begin: begin, layer_end: end, draw_rect: rect, draw_gradient: gradient, draw_text_font: text, draw_poly: poly, draw_image: image,
               create_texture_from_pixels: texture, set_texture_pixels: pixels, get_pad_state: pad, get_pad_kind: kind, hold_game_pad: hold,
               phone_call: Some(call), get_text_width: None, get_text_width_font: None, get_hook_version: None, vise: false }
     }
@@ -1459,6 +1511,21 @@ mod tests {
         r.seconds(2);
         assert_eq!((count("add"), count("vise add"), hook(|h| h.vise.tile)), (0, 4, true));
         assert_eq!(r.shell.said.len(), 1, "{:?}", r.shell.said);
+    }
+
+    #[test]
+    fn on_vise_the_app_is_a_card_in_its_place_and_on_the_original_the_whole_screen() {
+        hook(|h| { h.vise.here = true; (h.open, h.vise.focused) = (true, true); });
+        let mut r = Run::on_vise();
+        r.step();
+        r.press(A);
+        let p = place(true, None);
+        let f = hook(|h| std::mem::take(&mut h.fades));
+        let whole = f.iter().find(|f| (f[2] - p.w).abs() < 1e-3).unwrap_or_else(|| panic!("{f:?} {p:?}"));
+        assert!((whole[0] - p.x).abs() < 1e-3 && (whole[1] - p.y).abs() < 1e-3 && (whole[3] - p.h).abs() < 1e-3 && whole[4] > 0.0, "{whole:?} {p:?}");
+        hook(|h| { h.vise = Vise::default(); h.pad = Some(0); });
+        Run::opened();
+        assert_eq!(hook(|h| h.fades[0]), [0.0, 0.0, 1.0, 1.0, 0.0]);
     }
 
     #[test]

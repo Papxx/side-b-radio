@@ -19,10 +19,12 @@ pub struct Player {
     exe: &'static str,
     /// In the media session's app id (SourceAppUserModelId), in lowercase.
     id: &'static str,
+    /// The radius of the round picture inside its icon (256 x 256), for the phone's round tile.
+    pub disc: f32,
 }
 
-pub static SPOTIFY: Player = Player { key: "spotify", name: "Spotify", exe: "Spotify.exe", id: "spotify" };
-pub static DEEZER: Player = Player { key: "deezer", name: "Deezer", exe: "Deezer.exe", id: "deezer" };
+pub static SPOTIFY: Player = Player { key: "spotify", name: "Spotify", exe: "Spotify.exe", id: "spotify", disc: 100.0 };
+pub static DEEZER: Player = Player { key: "deezer", name: "Deezer", exe: "Deezer.exe", id: "deezer", disc: 119.0 };
 static ALL: [&Player; 2] = [&SPOTIFY, &DEEZER];
 
 static CHOSEN: OnceLock<&'static Player> = OnceLock::new();

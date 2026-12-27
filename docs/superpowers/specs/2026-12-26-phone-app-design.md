@@ -17,7 +17,7 @@ Playlists und Suche gehören nicht dazu: Sie bräuchten eine Spotify-Anmeldung u
 
 ## Bedienung
 
-Handy öffnen, Kachel wählen. Alles, was geht, steht unten in der App.
+Handy öffnen, Kachel wählen. In der App steht jede Taste direkt bei dem, was sie tut.
 
 | Taste | Wirkung |
 | --- | --- |
@@ -58,14 +58,17 @@ VISE bringt ein eigenes ViceHook mit, das sich in drei Punkten anders verhält:
 
 - Es meldet das Öffnen unserer Kachel vermutlich nicht. Die App geht deshalb auch auf, wenn unsere Kachel ausgewählt ist und
   A frisch gedrückt wird.
-- Es zeichnet die App als Fläche über das Spiel (`enable_overlay` muss an sein), nicht auf das Glas des Handys. Die Schrift ist
-  deshalb groß gewählt.
+- Es zeichnet die App als Fläche über das Spiel (`enable_overlay` muss an sein), nicht auf das Glas des Handys. Deshalb
+  zeichnen wir dort ein eigenes Handy drumherum, in echten Proportionen und etwas höher als VISEs Rechteck, damit die
+  Tastenhinweise des Spiels unten rechts frei bleiben (`place` in `vicehook.rs`). Die Schrift ist groß gewählt.
 - Name und Symbol der Kachel gibt es nur über VISEs eigene Schnittstelle für Mods (`vise.rs`). Ohne sie zeigt die Kachel einen
   Code und das graue Bild.
 
 ## Offen bis zum Test im Spiel
 
-- Ob die Kachel Name und Symbol zeigt und sich öffnen lässt, auch ein zweites Mal.
-- Ob die Fläche bei VISE genau auf dem Handy sitzt.
+- Am 27.12.2026 im Spiel gesehen: Die Kachel zeigt Name und Symbol, die App ging über VISEs Meldung auf und mit B wieder zu.
+  Das Symbol war eckig und der Bildschirm ein flacher Kasten; beides ist seitdem neu gestaltet.
+- Ob sie sich im selben Spielstart auch ein zweites Mal öffnen lässt.
+- Ob das neue Aussehen im Spiel passt.
 - Ob das Spiel bei gehaltenen Tasten wirklich still bleibt, auch mit einem PlayStation-Controller.
 - Ob Titel und Cover auf dem kleinen Handy gut lesbar sind.

@@ -138,13 +138,39 @@ static ICON: OnceLock<Option<Vec<u8>>> = OnceLock::new();
 /// Our station picture for add(): decoded once. Waits for the decoder: on a thread of ours, never the game's.
 pub fn prepare() -> bool {
     ICON.get_or_init(|| match crate::art::decode_icon(crate::player::get().icon()) {
-        Ok(Some(px)) if px.len() == crate::icon::PIXELS => Some(px),
+        Ok(Some(px)) if px.len() == crate::icon::PIXELS => Some(round(&px, crate::player::get().disc)),
         Ok(_) => { crate::log("vise: the built-in picture is not usable"); None }
         Err(e) => { crate::log(&format!("vise: the built-in picture: {e}")); None }
     }).is_some()
 }
 /// The picture prepare() made; None before that, or where it could not be decoded. Never waits.
 pub fn icon() -> Option<&'static [u8]> { ICON.get()?.as_deref() }
+
+/// The round picture inside the icon `px` (its radius there: `disc`) as large as the tile and nothing around it, like the
+/// game's own tiles.
+fn round(px: &[u8], disc: f32) -> Vec<u8> {
+    const N: usize = crate::icon::W;
+    let mid = N as f32 / 2.0;
+    // where the icon lets something through, its dark ground is behind it
+    let at = |x: usize, y: usize, c: usize| {
+        let (p, a) = (&px[(y.min(N - 1) * N + x.min(N - 1)) * 4..][..4], px[(y.min(N - 1) * N + x.min(N - 1)) * 4 + 3] as f32 / 255.0);
+        p[c] as f32 * a + [27.0, 20.0, 19.0][c] * (1.0 - a)
+    };
+    let mut out = Vec::with_capacity(px.len());
+    for i in 0..N * N {
+        let (dx, dy) = ((i % N) as f32 + 0.5 - mid, (i / N) as f32 + 0.5 - mid);
+        // the four pixels around the place it comes from
+        let from = |d: f32| (mid + d * disc / mid - 0.5).clamp(0.0, (N - 1) as f32);
+        let (x, y) = (from(dx), from(dy));
+        let (l, t, fx, fy) = (x as usize, y as usize, x.fract(), y.fract());
+        for c in 0..3 {
+            let row = |y: usize| at(l, y, c) * (1.0 - fx) + at(l + 1, y, c) * fx;
+            out.push((row(t) * (1.0 - fy) + row(t + 1) * fy).round() as u8);
+        }
+        out.push(((mid - dx.hypot(dy) + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8);
+    }
+    out
+}
 
 impl Vise {
     /// Only a table with every entry we use is taken, so no call below has to ask. `available` is one flag for the whole
@@ -551,10 +577,27 @@ mod tests {
         assert!(w <= 512 && h <= 512);
         assert_eq!(px.len(), w as usize * h as usize * 4);
         let at = |x: usize, y: usize| { let i = (y * w as usize + x) * 4; [px[i], px[i + 1], px[i + 2], px[i + 3]] };
-        // pixels of assets/icon.png as they are in the file: the green disc, the dark corner, and one that is partly clear
-        // (with its alpha multiplied in, the green there would be 182)
-        assert_eq!((at(128, 40), at(2, 2)), ([29, 218, 99, 255], [27, 20, 19, 255]));
-        assert_eq!(at(104, 161), [28, 206, 94, 225]);
+        let green = |p: [u8; 4]| p[1] > 180 && p[0] < 60 && p[2] < 130;
+        assert!(green(at(128, 40)) && green(at(128, 3)) && green(at(3, 128)), "{:?}", at(128, 3)); // up to its edge
+        assert!(at(128, 85)[1] < 60, "{:?}", at(128, 85)); // one of the waves
+    }
+
+    /// The game's own tiles are round, as large as the tile.
+    #[test]
+    fn every_players_tile_is_a_full_circle() {
+        for p in [&crate::player::SPOTIFY, &crate::player::DEEZER] {
+            let px = round(&crate::art::decode_icon(p.icon()).unwrap().unwrap(), p.disc);
+            assert_eq!(px.len(), crate::icon::PIXELS);
+            let mut smooth = 0;
+            for (i, c) in px.chunks_exact(4).enumerate() {
+                let (x, y) = ((i % crate::icon::W) as f32 - 127.5, (i / crate::icon::W) as f32 - 127.5);
+                let r = x.hypot(y);
+                if r > 129.0 { assert_eq!(c[3], 0, "{} {x} {y}", p.name); }
+                if r < 126.5 { assert_eq!(c[3], 255, "{} {x} {y}", p.name); }
+                smooth += usize::from((1..255).contains(&c[3]));
+            }
+            assert!(smooth > 300, "{}: {smooth}", p.name);
+        }
     }
 
     #[test]
