@@ -26,7 +26,7 @@
 ## About This Fork
 
 Side B Radio is an unofficial fork of [GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio), based on
-its v0.3.4. The station, the audio, the song text, the dance and everything else described below is the work of
+its v0.3.5. The station, the audio, the song text, the dance and everything else described below is the work of
 [c4k3ss](https://github.com/c4k3ss) and the original's contributors. If you just want a Spotify station in the game, take
 the original.
 
@@ -246,8 +246,8 @@ next game start, so no box comes up while you play.
 The runtimes (the compatibility layers that run the Xbox game on PC) all run the same game build, and the mod finds the
 game by its code, so it should work on any of them. Only a real run shows it does.
 
-**No version of this fork has been reported as tested on any runtime yet.** For the original there are reports for Darner,
-larp, Larp-More-Better, VODKA and YOTIKZ: see [its table](https://github.com/c4k3ss/GTA-VI-Spotify-Radio#tested-layers).
+**No version of this fork has been reported as tested on any runtime yet.** For the original there are reports for Coroq,
+Darner, larp, Larp-More-Better, VODKA and YOTIKZ: see [its table](https://github.com/c4k3ss/GTA-VI-Spotify-Radio#tested-layers).
 
 **Tried this fork?** [Send a test report](../../issues/new?template=layer_report.yml) with your `vi_radio.log`. A working
 run helps as much as a broken one.

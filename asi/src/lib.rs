@@ -51,7 +51,7 @@ mod hidpad;
 
 /// This fork's name, and the release of the original it is built on (update both when taking over a newer one).
 pub const NAME: &str = "Side B Radio";
-pub const BASED_ON: &str = "GTA VI Spotify Radio v0.3.4 by c4k3ss";
+pub const BASED_ON: &str = "GTA VI Spotify Radio v0.3.5 by c4k3ss";
 
 /// The game build every address in this DLL is for: the Xbox Series master build 1.0.2.1 (larp maps it as
 /// larp-image-b99f876b74d4a77f.dll; other runtimes as <runtime>-image-<hash>.dll). Its PE header says this; it is only
@@ -502,7 +502,7 @@ mod hello_tests {
     fn the_log_says_it_is_the_fork() {
         let l = super::hello(std::path::Path::new(r"D:\Games\mods"));
         assert!(l.starts_with(&format!("Side B Radio {} ", env!("CARGO_PKG_VERSION"))), "{l}");
-        assert!(l.contains("fork of GTA VI Spotify Radio v0.3.4 by c4k3ss") && l.ends_with(r"loaded from D:\Games\mods"), "{l}");
+        assert!(l.contains("fork of GTA VI Spotify Radio v0.3.5 by c4k3ss") && l.ends_with(r"loaded from D:\Games\mods"), "{l}");
     }
 }
 

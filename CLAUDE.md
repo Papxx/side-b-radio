@@ -1,6 +1,6 @@
 # Side B Radio
 
-Eigener Fork von [GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) (c4k3ss, MIT), Basis v0.3.4.
+Eigener Fork von [GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) (c4k3ss, MIT), Basis v0.3.5.
 Rust-DLL, die als `vi_radio.asi` in GTA VI geladen wird (Xbox-Build 1.0.2.1 auf dem PC) und Spotify als Radiosender
 einbaut. `origin` = `Papxx/side-b-radio`, `upstream` = `c4k3ss/GTA-VI-Spotify-Radio`.
 
@@ -85,7 +85,7 @@ cargo test --release --locked
 
 - Jede Idee bekommt einen eigenen Branch und kleine Commits. Entwürfe liegen in `docs/superpowers/specs/`.
 - Dieses Repository nutzt für Commits die anonyme GitHub-Adresse (`git config user.email`), nicht die private.
-- **Nie `git push --tags`.** Lokal liegen auch die Tags des Originals (v0.1.0 bis v0.3.4). Jeder hochgeladene Tag mit `v`
+- **Nie `git push --tags`.** Lokal liegen auch die Tags des Originals (v0.1.0 bis v0.3.5). Jeder hochgeladene Tag mit `v`
   startet einen Release. Immer nur den einen eigenen Tag hochladen.
 
 ## Änderungen vom Original übernehmen
